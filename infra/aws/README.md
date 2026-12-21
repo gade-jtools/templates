@@ -12,7 +12,7 @@ Nothing here has been applied yet. `terraform apply` creates billable resources.
 | Sign-in | Keycloak 26.4 on Fargate | Admin console only from `admin_cidrs` |
 | Databases | RDS PostgreSQL 17, one server | Platform, Keycloak and one database per tenant; SSL required; deletion protection on |
 | Files | S3 bucket, private, encrypted, versioned | One prefix per tenant; app uses its task role, no keys |
-| Secrets | Secrets Manager | Database password, Keycloak admin password, Postmark token (if given) |
+| Secrets | Secrets Manager | Database password, Keycloak admin password (setup tasks only), Keycloak lookup secret (app and scheduler), Postmark token (if given) |
 | Logs | CloudWatch `/ecs/work-orders`, 30 days | |
 
 ## You need
@@ -44,7 +44,8 @@ infra/aws/bin/run_task.sh python -m scripts.init_platform
 The Keycloak service restarts until step 3 has created its database; that is expected.
 
 ```sh
-# 4. The pilot tenant: database, realm, storage, registry. Then its tables from the spec.
+# 4. The pilot tenant: database, realm, storage, registry, and view-only user access for the app.
+#    Then its tables from the spec.
 infra/aws/bin/run_task.sh python -m scripts.create_tenant pilot-it "IT support pilot"
 infra/aws/bin/run_task.sh python -m scripts.apply_spec pilot-it templates/work_orders.yaml
 
@@ -58,8 +59,9 @@ aws s3 cp sites.csv "s3://$(terraform -chdir=infra/aws output -raw files_bucket)
 infra/aws/bin/run_task.sh python -m scripts.import_csv pilot-it site s3:imports/pilot-it/sites.csv
 infra/aws/bin/run_task.sh python -m scripts.import_csv pilot-it site s3:imports/pilot-it/sites.csv --apply
 
-# 7. Tenant settings: time zone and working hours (UTC placeholders until set), e.g. with a psql
-#    session through a one-off task, or ask for a small script.
+# 7. Tenant settings: the time zone and working hours are UTC placeholders until set.
+infra/aws/bin/run_task.sh python -m scripts.tenant_settings pilot-it --tz Europe/London --hours 09:00-17:00
+infra/aws/bin/run_task.sh python -m scripts.tenant_settings pilot-it --tz Europe/London --hours 09:00-17:00 --apply
 ```
 
 People then sign in at `https://<app_host>/?tenant=pilot-it`.
@@ -72,5 +74,4 @@ run `apply_spec` with `--dry-run` first, as locally.
 ## Known limits for the pilot
 
 - One NAT gateway, one database server without standby, one copy of each service: fine for a pilot, not for production.
-- The app uses Keycloak's master admin account to look up users; replace it with a service account limited to the tenant realms before real customers.
 - Terraform state is local; move it to an S3 backend before more than one person runs it.

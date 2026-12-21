@@ -191,8 +191,12 @@ def build_router(spec: Spec) -> APIRouter:
             if key in reserved:
                 continue
             if key == "status" and wf and entity == wf.entity:
-                extra.append(sql.SQL("t.status = %s"))
-                params.append(value)
+                wanted = [s for s in value.split(",") if s]
+                unknown = [s for s in wanted if s not in wf.states]
+                if unknown or not wanted:
+                    raise HTTPException(422, f"unknown status '{', '.join(unknown) or value}'")
+                extra.append(sql.SQL("t.status = ANY(%s)"))
+                params.append(wanted)
                 continue
             if key not in fields or fields[key].type in ("list",):
                 raise HTTPException(422, f"cannot filter on '{key}'")

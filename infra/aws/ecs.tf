@@ -40,7 +40,7 @@ resource "aws_iam_role_policy" "execution_secrets" {
     Statement = [{
       Effect   = "Allow"
       Action   = ["secretsmanager:GetSecretValue"]
-      Resource = concat([aws_secretsmanager_secret.db.arn, aws_secretsmanager_secret.keycloak_admin.arn], aws_secretsmanager_secret.postmark[*].arn)
+      Resource = concat([aws_secretsmanager_secret.db.arn, aws_secretsmanager_secret.keycloak_admin.arn, aws_secretsmanager_secret.keycloak_lookup.arn], aws_secretsmanager_secret.postmark[*].arn)
     }]
   })
 }
@@ -72,7 +72,6 @@ locals {
     PG_SSLMODE           = "require"
     PLATFORM_DB          = "platform"
     KEYCLOAK_URL         = "https://${var.auth_host}"
-    KEYCLOAK_ADMIN       = "admin"
     ALLOW_PASSWORD_GRANT = "false"
     S3_ENDPOINT          = ""
     S3_ACCESS_KEY        = ""
@@ -86,7 +85,7 @@ locals {
   app_secrets = concat([
     { name = "PG_USER", valueFrom = "${aws_secretsmanager_secret.db.arn}:username::" },
     { name = "PG_PASSWORD", valueFrom = "${aws_secretsmanager_secret.db.arn}:password::" },
-    { name = "KEYCLOAK_ADMIN_PASSWORD", valueFrom = aws_secretsmanager_secret.keycloak_admin.arn },
+    { name = "KEYCLOAK_LOOKUP_SECRET", valueFrom = aws_secretsmanager_secret.keycloak_lookup.arn },
   ], [for s in aws_secretsmanager_secret.postmark : { name = "POSTMARK_SERVER_TOKEN", valueFrom = s.arn }])
 
   logs = {
@@ -119,6 +118,33 @@ resource "aws_ecs_task_definition" "app" {
     environment      = local.app_environment
     secrets          = local.app_secrets
     logConfiguration = merge(local.logs, { options = merge(local.logs.options, { "awslogs-stream-prefix" = "app" }) })
+  }])
+}
+
+# One-off setup tasks (init_platform, create_tenant, apply_spec, import_csv). The only task
+# with the Keycloak admin password; the app and scheduler never get it.
+resource "aws_ecs_task_definition" "admin" {
+  family                   = "${var.name}-admin"
+  requires_compatibilities = ["FARGATE"]
+  network_mode             = "awsvpc"
+  cpu                      = 256
+  memory                   = 512
+  execution_role_arn       = aws_iam_role.execution.arn
+  task_role_arn            = aws_iam_role.app.arn
+  runtime_platform {
+    operating_system_family = "LINUX"
+    cpu_architecture        = "ARM64"
+  }
+  container_definitions = jsonencode([{
+    name        = "admin"
+    image       = local.image
+    essential   = true
+    command     = ["python", "-m", "scripts.init_platform"]
+    environment = concat(local.app_environment, [{ name = "KEYCLOAK_ADMIN", value = "admin" }])
+    secrets = concat(local.app_secrets, [
+      { name = "KEYCLOAK_ADMIN_PASSWORD", valueFrom = aws_secretsmanager_secret.keycloak_admin.arn },
+    ])
+    logConfiguration = merge(local.logs, { options = merge(local.logs.options, { "awslogs-stream-prefix" = "admin" }) })
   }])
 }
 

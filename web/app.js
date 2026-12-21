@@ -5,6 +5,7 @@ let KC = "", CLIENT = "";                 // from /api/config; one Keycloak real
 const $main = document.getElementById("main");
 let SPEC = null;
 const labelCache = {};                    // entity -> {id: label}
+const peopleCache = {};                   // Keycloak user id -> display name
 
 // ---------- tiny DOM helper (text only, never HTML) ----------
 function h(tag, attrs = {}, ...kids) {
@@ -95,6 +96,7 @@ const fieldsOf = e => SPEC.entities[e]?.fields || {};
 function labelOf(entity, row) {
   const f = fieldsOf(entity);
   for (const k of ["number", "name", "serial", "title", "part"]) if (f[k] && row[k]) return row[k];
+  for (const [k, d] of Object.entries(f)) if (d.type === "ref" && d.to === "user" && peopleCache[row[k]]) return peopleCache[row[k]];
   return row.id?.slice(0, 8);
 }
 async function labels(entity) {
@@ -103,9 +105,19 @@ async function labels(entity) {
   if (!SPEC.entities[entity]) return labelCache[entity];
   try {
     const { items } = await api(`/${entity}?limit=200`);
+    await people(entity, items);
     for (const r of items) labelCache[entity][r.id] = labelOf(entity, r);
   } catch { /* the caller may not read this entity: show ids */ }
   return labelCache[entity];
+}
+// Names for the people (user refs) in these rows, fetched once per id.
+async function people(entity, rows) {
+  const userFields = Object.entries(fieldsOf(entity)).filter(([, f]) => f.type === "ref" && f.to === "user").map(([n]) => n);
+  const ids = [...new Set(rows.flatMap(r => userFields.map(n => r[n])).filter(v => v && !(v in peopleCache)))];
+  for (let i = 0; i < ids.length; i += 100) {
+    try { Object.assign(peopleCache, (await api(`/_people?ids=${ids.slice(i, i + 100).join(",")}`)).names); }
+    catch { /* names are a nicety: fall back to "—" */ }
+  }
 }
 function show(entity, name, v) {
   if (v == null || v === "") return "";
@@ -120,7 +132,7 @@ function show(entity, name, v) {
   if (f.type === "choice") return human(v);
   if (f.type === "list") return v.join(", ");
   if (f.type === "ref" && f.to !== "user") return labelCache[f.to]?.[v] || String(v).slice(0, 8);
-  if (f.type === "ref" && f.to === "user") return v === SPEC.user_id ? "You" : "—";
+  if (f.type === "ref" && f.to === "user") return v === SPEC.user_id ? "You" : (peopleCache[v] || "—");
   return String(v);
 }
 
@@ -157,9 +169,14 @@ function readInputs(entity, form) {
   }
   return out;
 }
-async function fieldset(entity, names, values = {}) {
+async function fieldset(entity, names, values = {}, required = []) {
   const els = [];
-  for (const n of names) els.push(h("label", {}, human(n) + (fieldsOf(entity)[n]?.required ? "" : " (optional)"), await input(entity, n, values[n])));
+  for (const n of names) {
+    const must = fieldsOf(entity)[n]?.required || required.includes(n);
+    const el = await input(entity, n, values[n]);
+    if (must && fieldsOf(entity)[n]?.type !== "bool") el.required = true;
+    els.push(h("label", {}, human(n) + (must ? "" : " (optional)"), el));
+  }
   return els;
 }
 
@@ -192,7 +209,7 @@ async function moveButton(entity, row, m, after) {
     if (!fieldNeeds.length) return doMove({});
     if (box.firstChild) { box.replaceChildren(); return; }
     const err = h("p", { class: "error", role: "alert" });
-    const f = h("form", { class: "inline" }, await fieldset(entity, fieldNeeds, row), err,
+    const f = h("form", { class: "inline" }, await fieldset(entity, fieldNeeds, row, fieldNeeds), err,
       h("div", { class: "actions" }, h("button", { class: "primary", type: "submit" }, human(m.name))));
     f.addEventListener("submit", async ev => { ev.preventDefault(); err.textContent = ""; await doMove(readInputs(entity, f), err); });
     box.replaceChildren(f);
@@ -215,6 +232,7 @@ async function table(def, { onRow } = {}) {
   const q = new URLSearchParams(filter);
   const { items } = await api(`/${entity}?${q}&limit=100`);
   if (!items.length) return [h("p", { class: "quiet" }, "Nothing here.")];
+  await people(entity, items);
   const wrap = h("div");
   const rows = [];
   for (const row of items) {
@@ -279,7 +297,7 @@ async function screenSignoff(form) {
     const g = canvas.getContext("2d"); g.lineWidth = 2 * devicePixelRatio; g.lineCap = "round";
     let down = false;
     const at = e => { const r = canvas.getBoundingClientRect(); return [(e.clientX - r.left) * devicePixelRatio, (e.clientY - r.top) * devicePixelRatio]; };
-    canvas.onpointerdown = e => { down = true; g.beginPath(); g.moveTo(...at(e)); canvas.setPointerCapture(e.pointerId); };
+    canvas.onpointerdown = e => { down = true; err.textContent = ""; g.beginPath(); g.moveTo(...at(e)); canvas.setPointerCapture(e.pointerId); };
     canvas.onpointermove = e => { if (down) { g.lineTo(...at(e)); g.stroke(); drawn = true; } };
     canvas.onpointerup = () => { down = false; };
   });
@@ -315,11 +333,13 @@ async function screenReport(form) {
     out.push(h("h2", {}, human(name)));
     if (!items.length) { out.push(h("p", { class: "quiet" }, "Nothing here.")); continue; }
     const cols = Object.keys(items[0]).filter(k => k !== "id");
-    out.push(h("table", {}, h("thead", {}, h("tr", {}, cols.map(c => h("th", {}, human(c))))),
-      h("tbody", {}, items.map(r => h("tr", {}, cols.map(c => {
-        const money = ["parts", "time", "total"].includes(c);
-        return h("td", { class: money || c === "jobs" ? "num" : "" }, money ? (r[c] / 100).toFixed(2) : c === "due_by" ? show("work_order", "due_by", r[c]) : c === "status" ? show("work_order", "status", r[c]) : String(r[c] ?? ""));
-      }))))));
+    const money = c => ["parts", "time", "total"].includes(c), num = c => money(c) || c === "jobs";
+    // Costliest first; work order columns are shown the same way as in lists.
+    if (cols.includes("total")) items.sort((a, b) => b.total - a.total);
+    const shown = c => c === "status" || ["choice", "datetime"].includes(fieldsOf("work_order")[c]?.type);
+    const cell = (c, v) => money(c) ? (v / 100).toFixed(2) : shown(c) ? show("work_order", c, v) : String(v ?? "");
+    out.push(h("table", {}, h("thead", {}, h("tr", {}, cols.map(c => h("th", { class: num(c) ? "num" : "" }, human(c))))),
+      h("tbody", {}, items.map(r => h("tr", {}, cols.map(c => h("td", { class: num(c) ? "num" : "" }, cell(c, r[c]))))))));
   }
   if (form.list) { out.push(h("h2", {}, `${human(form.list.filter?.status || "")} jobs`)); out.push(...await table(form.list)); }
   return out;

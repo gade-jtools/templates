@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from psycopg import sql
 from psycopg.types.json import Jsonb
 
-from .keycloak import keycloak_admin, user_by_email, user_by_id
+from .keycloak import keycloak_lookup, user_by_email, user_by_id
 from .spec import Field, Spec
 
 MAX_ROWS = 10_000
@@ -102,7 +102,7 @@ class Lookups:
 
     def kc(self):
         if self._kc is None:
-            self._kc = keycloak_admin()
+            self._kc = keycloak_lookup()
         return self._kc
 
     def user_id(self, email: str) -> str | None:

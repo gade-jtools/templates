@@ -44,3 +44,4 @@ canvas.sign { width: 100%; max-width: 560px; height: 200px; border: 1px solid va
   th.hide-sm, td.hide-sm { display: none; }
   main { padding: 12px 8px 60px; }
 }
+th.num { text-align: right; }

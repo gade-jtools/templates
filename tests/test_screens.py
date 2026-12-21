@@ -85,3 +85,12 @@ def test_reports_are_for_managers_only(as_, world):
 def test_the_screens_page_is_served():
     r = client.get("/")
     assert r.status_code == 200 and "app.js" in r.text
+
+
+def test_people_names_come_from_the_callers_own_realm(as_, world):
+    me = client.get("/api/me", headers=as_("approver1")).json()["user_id"]
+    r = client.get(f"/api/_people?ids={me}", headers=as_("requester1"))
+    assert r.status_code == 200 and r.json()["names"][me]
+    assert client.get("/api/_people?ids=not-an-id", headers=as_("requester1")).status_code == 422
+    unknown = "00000000-0000-0000-0000-000000000000"
+    assert client.get(f"/api/_people?ids={unknown}", headers=as_("requester1")).json() == {"names": {}}

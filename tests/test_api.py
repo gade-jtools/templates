@@ -184,5 +184,12 @@ def test_unknown_entity_and_filter(as_, world):
     assert client.get("/api/work_order", headers=as_("manager1"), params={"colour": "red"}).status_code == 422
 
 
+def test_status_filter_takes_several_statuses(as_, world):
+    r = client.get("/api/work_order", headers=as_("manager1"), params={"status": "scheduled,on_hold", "limit": 200})
+    assert r.status_code == 200
+    assert {j["status"] for j in r.json()["items"]} <= {"scheduled", "on_hold"}
+    assert client.get("/api/work_order", headers=as_("manager1"), params={"status": "scheduled,lost"}).status_code == 422
+
+
 def test_requester_may_not_read_technicians(as_, world):
     assert client.get("/api/technician", headers=as_("requester1")).status_code == 403

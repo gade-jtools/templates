@@ -349,9 +349,13 @@ def _check_forms(spec: Spec, problems: list[str]) -> None:
             for name in d.get(key) or []:
                 if name not in known:
                     problems.append(f"{label}: {key} names unknown field '{entity}.{name}'")
-        for name in (d.get("filter") or {}):
+        for name, value in (d.get("filter") or {}).items():
             if name not in known:
                 problems.append(f"{label}: filter names unknown field '{entity}.{name}'")
+            elif name == "status" and spec.workflow and spec.workflow.entity == entity:
+                for s in str(value).split(","):
+                    if s not in spec.workflow.states:
+                        problems.append(f"{label}: filter names unknown status '{s}'")
         for a in d.get("actions") or []:
             if a not in moves:
                 problems.append(f"{label}: action '{a}' is not a move")

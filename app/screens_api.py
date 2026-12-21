@@ -31,6 +31,33 @@ MAX_FILE_BYTES = 10 * 1024 * 1024
 FILE_TYPES = {"image/png": ".png", "image/jpeg": ".jpg", "application/pdf": ".pdf"}
 
 
+_NAMES: dict[tuple[str, str], tuple[float, str]] = {}  # (realm, user id) -> (fetched at, name)
+_NAMES_TTL = 300
+
+
+def _names(realm: str, ids: list[str]) -> dict[str, str]:
+    """User id -> "First Last" (or username), cached for five minutes. Unknown ids are left out."""
+    import time
+    from .keycloak import keycloak_lookup, user_by_id
+
+    now, out, missing = time.monotonic(), {}, []
+    for i in ids:
+        hit = _NAMES.get((realm, i))
+        if hit and now - hit[0] < _NAMES_TTL:
+            out[i] = hit[1]
+        else:
+            missing.append(i)
+    if missing:
+        with keycloak_lookup() as kc:
+            for i in missing:
+                u = user_by_id(kc, realm, i)
+                if u:
+                    name = " ".join(p for p in (u.get("firstName"), u.get("lastName")) if p) or u.get("username", "")
+                    _NAMES[(realm, i)] = (now, name)
+                    out[i] = name
+    return out
+
+
 def build_screens_router(spec: Spec) -> APIRouter:
     router = APIRouter(prefix="/api")
     perms = Permissions(spec)
@@ -58,6 +85,19 @@ def build_screens_router(spec: Spec) -> APIRouter:
                 "username": caller.username, "roles": sorted(caller.roles),
                 "forms": forms, "entities": entities, "moves": moves,
                 "workflow": {"entity": wf.entity, "states": list(wf.states)} if wf else None}
+
+    @router.get("/_people")
+    def people(ids: str, caller: Caller = CallerDep) -> dict:
+        """Display names for Keycloak user ids in the caller's own tenant, at most 100 at a time."""
+        wanted = [i for i in dict.fromkeys(ids.split(",")) if i]
+        if len(wanted) > 100:
+            raise HTTPException(422, "at most 100 ids")
+        for i in wanted:
+            try:
+                uuid.UUID(i)
+            except ValueError:
+                raise HTTPException(422, f"not a user id: {i}") from None
+        return {"names": _names(caller.tenant.realm, wanted)}
 
     @router.post("/files", status_code=201)
     async def upload(caller: Caller = CallerDep, file: UploadFile = File(...)) -> dict:

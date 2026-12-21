@@ -63,4 +63,15 @@ app.include_router(build_router(SPEC))
 from fastapi.staticfiles import StaticFiles  # noqa: E402
 
 STATIC = Path(__file__).resolve().parent.parent / "web"
-app.mount("/", StaticFiles(directory=STATIC, html=True), name="web")
+
+
+class Screens(StaticFiles):
+    """Browsers revalidate on every load (a cheap 304 when unchanged), so a deploy reaches everyone."""
+
+    async def get_response(self, path, scope):
+        resp = await super().get_response(path, scope)
+        resp.headers["Cache-Control"] = "no-cache"
+        return resp
+
+
+app.mount("/", Screens(directory=STATIC, html=True), name="web")

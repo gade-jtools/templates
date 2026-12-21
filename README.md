@@ -65,6 +65,24 @@ Each tenant database has a `tenant_config` table. Defaults (the pilot's decision
 | `remind_before_minutes` | 60 | placeholder: remind the technician this long before due-by |
 | `escalate_manager_after_minutes` | 240 | placeholder: tell managers this long after due-by |
 
+Change them with `scripts.tenant_settings`, which checks every value, shows the change, and writes
+only with `--apply` (one audit entry per change). Durations are working time: `90m`, `4h`, or `1d`.
+
+```sh
+.venv/bin/python -m scripts.tenant_settings pilot-it                                     # show
+.venv/bin/python -m scripts.tenant_settings pilot-it --tz Europe/London --hours 08:30-17:00
+.venv/bin/python -m scripts.tenant_settings pilot-it --remind-before 60m --escalate-after 4h --apply
+```
+
+New settings apply from then on; due-by times already set are kept.
+
+## Keycloak accounts
+
+The setup scripts use Keycloak's admin login. The running app and scheduler never do: they sign in
+as the `platform-lookup` service account (`KEYCLOAK_LOOKUP_SECRET`), which `create_tenant` allows to
+view users and role members in each tenant realm and nothing else. It cannot read client secrets,
+change users or realms, or see the master realm.
+
 ## Loading the pilot's data
 
 ```sh

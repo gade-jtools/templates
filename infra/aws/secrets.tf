@@ -23,3 +23,18 @@ resource "aws_secretsmanager_secret_version" "postmark" {
   secret_id     = aws_secretsmanager_secret.postmark[0].id
   secret_string = var.postmark_server_token
 }
+
+# The running app and scheduler sign in to Keycloak with this; it may only view users.
+resource "random_password" "keycloak_lookup" {
+  length  = 40
+  special = false
+}
+
+resource "aws_secretsmanager_secret" "keycloak_lookup" {
+  name_prefix = "${var.name}-keycloak-lookup-"
+}
+
+resource "aws_secretsmanager_secret_version" "keycloak_lookup" {
+  secret_id     = aws_secretsmanager_secret.keycloak_lookup.id
+  secret_string = random_password.keycloak_lookup.result
+}

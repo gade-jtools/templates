@@ -21,7 +21,7 @@ from app.config import settings
 from app.engine import Engine
 from app.main import SPEC_PATH
 from app.tenancy import Tenant, platform_conn
-from app.keycloak import keycloak_admin
+from app.keycloak import keycloak_lookup
 
 POSTMARK_URL = "https://api.postmarkapp.com/email"
 MAX_ATTEMPTS = 5
@@ -34,7 +34,7 @@ def tenants() -> list[Tenant]:
 
 
 def recipients(t: Tenant, user: str | None, role: str | None) -> list[str]:
-    with keycloak_admin() as kc:
+    with keycloak_lookup() as kc:
         if user:
             r = kc.get(f"/{t.realm}/users/{user}")
             return [r.json()["email"]] if r.status_code == 200 and r.json().get("email") else []

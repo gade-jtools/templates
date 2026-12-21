@@ -112,3 +112,9 @@ def test_rule_with_an_expression_the_engine_does_not_know():
     raw = base()
     raw["rules"][0]["do"]["to"] = "tomorrow"
     assert any("expression the engine knows" in p for p in refused(raw))
+
+
+def test_screen_filter_status_must_exist():
+    raw = base()
+    raw["forms"]["my_jobs"]["filter"] = {"status": "scheduled,lost"}
+    assert any("unknown status 'lost'" in p for p in refused(raw))

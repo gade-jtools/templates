@@ -19,6 +19,10 @@ class Settings:
     keycloak_admin: str = os.getenv("KEYCLOAK_ADMIN", "admin")
     keycloak_admin_password: str = os.getenv("KEYCLOAK_ADMIN_PASSWORD", "admin-dev")
     client_id: str = os.getenv("KEYCLOAK_CLIENT_ID", "work-orders-web")
+    # The running app and scheduler use this client: it may only view users in tenant realms.
+    # The admin login above is for the setup scripts alone.
+    lookup_client_id: str = os.getenv("KEYCLOAK_LOOKUP_CLIENT", "platform-lookup")
+    lookup_secret: str = os.getenv("KEYCLOAK_LOOKUP_SECRET", "lookup-dev")
     # Dev only: lets the test script sign in with a password. Off in production.
     allow_password_grant: bool = os.getenv("ALLOW_PASSWORD_GRANT", "true") == "true"
 

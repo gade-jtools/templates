@@ -1,7 +1,8 @@
-"""Keycloak admin access, for the setup scripts and for looking up users by email.
+"""Keycloak access.
 
-Uses the bootstrap admin locally. In AWS this should be a service-account client
-limited to viewing users in tenant realms.
+keycloak_admin(): full admin, for the setup scripts only (realms, clients, roles).
+keycloak_lookup(): the platform-lookup service account, for the running app and
+scheduler. create_tenant grants it view-users in each tenant realm and nothing else.
 """
 import httpx
 
@@ -16,6 +17,24 @@ def keycloak_admin() -> httpx.Client:
             "client_id": "admin-cli",
             "username": settings.keycloak_admin,
             "password": settings.keycloak_admin_password,
+        },
+        timeout=10,
+    )
+    r.raise_for_status()
+    return httpx.Client(
+        base_url=f"{settings.keycloak_url}/admin/realms",
+        headers={"Authorization": f"Bearer {r.json()['access_token']}"},
+        timeout=10,
+    )
+
+
+def keycloak_lookup() -> httpx.Client:
+    r = httpx.post(
+        f"{settings.keycloak_url}/realms/master/protocol/openid-connect/token",
+        data={
+            "grant_type": "client_credentials",
+            "client_id": settings.lookup_client_id,
+            "client_secret": settings.lookup_secret,
         },
         timeout=10,
     )

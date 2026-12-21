@@ -1,0 +1,114 @@
+"""Spec checks: the real Work orders spec passes; each kind of broken spec is refused."""
+from pathlib import Path
+
+import pytest
+import yaml
+
+from app import spec
+
+ROOT = Path(__file__).resolve().parent.parent
+WORK_ORDERS = ROOT / "templates/work_orders.yaml"
+
+
+def base() -> dict:
+    return yaml.safe_load(WORK_ORDERS.read_text())
+
+
+def refused(raw: dict) -> list[str]:
+    with pytest.raises(spec.SpecError) as e:
+        spec.parse(yaml.safe_dump(raw))
+    return e.value.problems
+
+
+def test_work_orders_spec_passes():
+    s = spec.load(WORK_ORDERS)
+    assert s.template == "work_orders"
+    assert set(s.entities) == {"site", "asset", "technician", "work_order", "part_used", "time_entry", "attachment"}
+    assert s.workflow.initial == "requested"
+    assert len(s.workflow.moves) == 8
+
+
+def test_unknown_field_type():
+    raw = base()
+    raw["entities"]["site"]["name"]["type"] = "string"
+    assert any("unknown type 'string'" in p for p in refused(raw))
+
+
+def test_ref_to_missing_entity():
+    raw = base()
+    raw["entities"]["asset"]["site"]["to"] = "building"
+    assert any("unknown entity 'building'" in p for p in refused(raw))
+
+
+def test_reserved_field_name():
+    raw = base()
+    raw["entities"]["site"]["status"] = {"type": "text"}
+    assert any("reserves" in p for p in refused(raw))
+
+
+def test_choice_default_not_a_choice():
+    raw = base()
+    raw["entities"]["work_order"]["priority"]["default"] = "low"
+    assert any("default 'low'" in p for p in refused(raw))
+
+
+def test_move_to_unknown_state():
+    raw = base()
+    raw["workflow"]["moves"][0]["to"] = "accepted"
+    assert any("unknown state 'accepted'" in p for p in refused(raw))
+
+
+def test_unreachable_state():
+    raw = base()
+    raw["workflow"]["moves"] = [m for m in raw["workflow"]["moves"] if m["name"] != "close"]
+    raw["roles"]["manager"]["move"] = []
+    assert any("'closed' cannot be reached" in p for p in refused(raw))
+
+
+def test_move_by_unknown_role():
+    raw = base()
+    raw["workflow"]["moves"][0]["who"] = "supervisor"
+    assert any("unknown role 'supervisor'" in p for p in refused(raw))
+
+
+def test_move_needs_unknown_thing():
+    raw = base()
+    raw["workflow"]["moves"][6]["needs"] = ["photos_taken"]
+    assert any("needs 'photos_taken'" in p for p in refused(raw))
+
+
+def test_role_names_unknown_move():
+    raw = base()
+    raw["roles"]["technician"]["move"].append("cancel")
+    assert any("unknown 'cancel'" in p for p in refused(raw))
+
+
+def test_rule_on_unknown_field():
+    raw = base()
+    raw["rules"][0]["when"]["field"] = "urgency"
+    assert any("unknown field 'urgency'" in p for p in refused(raw))
+
+
+def test_rules_that_loop():
+    raw = base()
+    raw["rules"].append({"name": "back", "when": {"entity": "work_order", "field": "due_by", "changed": True},
+                         "do": {"set": "priority", "to": "high"}})
+    assert any("rules loop" in p for p in refused(raw))
+
+
+def test_rule_that_triggers_itself():
+    raw = base()
+    raw["rules"].append({"name": "self", "when": {"entity": "work_order", "field": "title", "changed": True},
+                         "do": {"set": "title", "to": "x"}})
+    assert any("rules loop" in p for p in refused(raw))
+
+
+def test_bad_yaml():
+    with pytest.raises(spec.SpecError):
+        spec.parse("entities: [unclosed")
+
+
+def test_rule_with_an_expression_the_engine_does_not_know():
+    raw = base()
+    raw["rules"][0]["do"]["to"] = "tomorrow"
+    assert any("expression the engine knows" in p for p in refused(raw))

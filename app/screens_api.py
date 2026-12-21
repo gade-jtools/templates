@@ -1,0 +1,154 @@
+"""Routes the screens need beyond the generated API.
+
+GET  /api/_spec                    the caller's screens, and the fields and moves they use
+POST /api/files                    upload a photo, signature or document to the tenant's storage
+GET  /api/attachment/{id}/file     download an attachment's file, if the caller may read the attachment
+GET  /api/reports/{name}           a manager report named in the spec
+POST /api/import/{entity}          CSV import; ?dry_run=false to write (dry run is the default)
+GET  /api/export/{entity}          CSV export of what the caller may read, in import's columns
+
+Registered before the generated routes, so these names are never read as entities.
+"""
+from __future__ import annotations
+
+import re
+import uuid
+
+import psycopg
+from fastapi import APIRouter, File, HTTPException, UploadFile
+from fastapi.responses import PlainTextResponse, Response
+from psycopg import sql
+from psycopg.rows import dict_row
+
+from . import csv_io
+from .auth import Caller, CallerDep
+from .config import settings
+from .permissions import Permissions
+from .spec import Spec
+from .storage import s3
+
+MAX_FILE_BYTES = 10 * 1024 * 1024
+FILE_TYPES = {"image/png": ".png", "image/jpeg": ".jpg", "application/pdf": ".pdf"}
+
+
+def build_screens_router(spec: Spec) -> APIRouter:
+    router = APIRouter(prefix="/api")
+    perms = Permissions(spec)
+    wf = spec.workflow
+
+    def connect(caller: Caller):
+        return psycopg.connect(settings.dsn(caller.tenant.db_name), row_factory=dict_row)
+
+    @router.get("/_spec")
+    def my_spec(caller: Caller = CallerDep) -> dict:
+        forms = {name: f for name, f in spec.forms.items() if f.get("role") in caller.roles}
+        entities = {}
+        for ename, fields in spec.entities.items():
+            if perms.read_filter(caller, ename).clause is None and not perms.can(caller, "create", ename):
+                continue
+            entities[ename] = {
+                "fields": {n: {"type": f.type, "required": f.required, "computed": f.computed,
+                               "of": list(f.of), "to": f.to, "default": f.default} for n, f in fields.items()},
+                "can_create": perms.can(caller, "create", ename),
+                "can_update": perms.can(caller, "update", ename),
+            }
+        moves = [{"name": m.name, "from": m.src, "to": m.dst, "who": m.who, "needs": list(m.needs)}
+                 for m in (wf.moves if wf else ()) if m.name in perms.moves(caller)]
+        return {"template": spec.template, "version": spec.version, "tenant": caller.tenant.slug,
+                "username": caller.username, "roles": sorted(caller.roles),
+                "forms": forms, "entities": entities, "moves": moves,
+                "workflow": {"entity": wf.entity, "states": list(wf.states)} if wf else None}
+
+    @router.post("/files", status_code=201)
+    async def upload(caller: Caller = CallerDep, file: UploadFile = File(...)) -> dict:
+        if not any(perms.can(caller, "create", e) for e in spec.entities
+                   if any(f.type == "file" for f in spec.entities[e].values())):
+            raise HTTPException(403, "you may not upload files")
+        ext = FILE_TYPES.get(file.content_type or "")
+        if ext is None:
+            raise HTTPException(415, "only PNG, JPEG and PDF files")
+        data = await file.read(MAX_FILE_BYTES + 1)
+        if len(data) > MAX_FILE_BYTES:
+            raise HTTPException(413, "files are limited to 10 MB")
+        stem = re.sub(r"[^a-zA-Z0-9_-]", "-", (file.filename or "file").rsplit(".", 1)[0])[:40]
+        key = f"{caller.tenant.storage_prefix}uploads/{uuid.uuid4()}-{stem}{ext}"
+        s3().put_object(Bucket=settings.s3_bucket, Key=key, Body=data, ContentType=file.content_type)
+        return {"file": key, "bytes": len(data), "content_type": file.content_type}
+
+    @router.get("/attachment/{rid}/file")
+    def download(rid: str, caller: Caller = CallerDep) -> Response:
+        flt = perms.read_filter(caller, "attachment")
+        try:
+            rid_u = uuid.UUID(rid)
+        except ValueError:
+            raise HTTPException(404, "not found")
+        if flt.clause is None:
+            raise HTTPException(404, "not found")
+        with connect(caller) as conn:
+            row = conn.execute(sql.SQL("SELECT t.file FROM attachment t WHERE t.id = %s AND {}").format(flt.clause),
+                               (rid_u, *flt.params)).fetchone()
+        if row is None or not row["file"].startswith(caller.tenant.storage_prefix):
+            raise HTTPException(404, "not found")
+        obj = s3().get_object(Bucket=settings.s3_bucket, Key=row["file"])
+        return Response(obj["Body"].read(), media_type=obj.get("ContentType") or "application/octet-stream")
+
+    @router.get("/reports/{name}")
+    def report(name: str, caller: Caller = CallerDep) -> dict:
+        allowed = {r for f in spec.forms.values() if f.get("kind") == "report" and f.get("role") in caller.roles
+                   for r in f.get("reports") or []}
+        if name not in allowed:
+            raise HTTPException(404, "no such report for you")
+        with connect(caller) as conn:
+            if name == "overdue":
+                rows = conn.execute(
+                    "SELECT w.id, w.number, w.title, w.status, w.priority, w.due_by, s.name AS site "
+                    "FROM work_order w JOIN site s ON s.id = w.site "
+                    "WHERE w.due_by < now() AND w.status NOT IN ('completed', 'closed', 'rejected') "
+                    "ORDER BY w.due_by").fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT s.name AS site, count(DISTINCT w.id) AS jobs, "
+                    "coalesce((SELECT sum(p.quantity * p.unit_cost) FROM part_used p JOIN work_order w2 "
+                    "  ON w2.id = p.work_order WHERE w2.site = s.id), 0)::bigint AS parts, "
+                    "coalesce((SELECT sum(extract(epoch FROM (t.\"end\" - t.start)) / 3600 * t.rate) "
+                    "  FROM time_entry t JOIN work_order w3 ON w3.id = t.work_order WHERE w3.site = s.id), 0)::bigint AS time "
+                    "FROM site s LEFT JOIN work_order w ON w.site = s.id GROUP BY s.id, s.name ORDER BY s.name").fetchall()
+                for r in rows:
+                    r["total"] = r["parts"] + r["time"]
+        out = []
+        for r in rows:
+            out.append({k: (str(v) if isinstance(v, uuid.UUID) else v.isoformat() if hasattr(v, "isoformat") else v)
+                        for k, v in r.items()})
+        return {"report": name, "items": out}
+
+    @router.post("/import/{entity}")
+    async def import_file(entity: str, caller: Caller = CallerDep, file: UploadFile = File(...),
+                          dry_run: bool = True) -> dict:
+        if entity not in spec.entities:
+            raise HTTPException(404, f"no entity '{entity}'")
+        if not (perms.can(caller, "create", entity) and perms.can(caller, "update", entity)):
+            raise HTTPException(403, f"you may not import {entity}")
+        data = await file.read(5 * 1024 * 1024 + 1)
+        if len(data) > 5 * 1024 * 1024:
+            raise HTTPException(413, "CSV files are limited to 5 MB")
+        with connect(caller) as conn:
+            try:
+                report = csv_io.import_csv(spec, conn, caller.tenant.realm, entity, data,
+                                           caller.user_id, file.filename or "upload.csv", dry_run)
+            except csv_io.ImportRefused as e:
+                raise HTTPException(422, str(e))
+        return report.as_dict()
+
+    @router.get("/export/{entity}")
+    def export_file(entity: str, caller: Caller = CallerDep) -> PlainTextResponse:
+        if entity not in spec.entities:
+            raise HTTPException(404, f"no entity '{entity}'")
+        flt = perms.read_filter(caller, entity)
+        if flt.clause is None:
+            raise HTTPException(403, f"you may not read {entity}")
+        with connect(caller) as conn:
+            body = csv_io.export_csv(spec, conn, caller.tenant.realm, entity, flt.clause, flt.params)
+        return PlainTextResponse(body, media_type="text/csv",
+                                 headers={"Content-Disposition": f'attachment; filename="{entity}.csv"'})
+
+    return router

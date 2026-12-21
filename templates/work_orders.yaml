@@ -1,0 +1,139 @@
+# Work orders template spec. Only your team edits this file.
+# The app reads it at start-up; scripts.apply_spec checks it and creates the tables.
+template: work_orders
+version: 1.0
+
+entities:
+  site:
+    name: { type: text, required: true, unique: true }
+    address: { type: text }
+    contact: { type: text }
+    access_notes: { type: long_text }
+
+  asset:
+    serial: { type: text, required: true, unique: true }
+    model: { type: text }
+    location: { type: text }
+    warranty_end: { type: date }
+    site: { type: ref, to: site, required: true }
+
+  technician:
+    user: { type: ref, to: user, required: true, unique: true }
+    skills: { type: list }
+    region: { type: text }
+
+  work_order:
+    number: { type: auto, prefix: WO- }
+    title: { type: text, required: true }
+    description: { type: long_text }
+    priority: { type: choice, of: [urgent, high, normal], default: normal }
+    due_by: { type: datetime, computed: true }
+    site: { type: ref, to: site, required: true }
+    asset: { type: ref, to: asset }
+    technician: { type: ref, to: technician }
+    requester: { type: ref, to: user, required: true }
+    slot_start: { type: datetime }
+    reason: { type: long_text }
+    customer_signoff: { type: ref, to: attachment }
+    cost_limit_exceeded: { type: bool, computed: true, default: false }
+
+  part_used:
+    work_order: { type: ref, to: work_order, required: true }
+    part: { type: text, required: true }
+    quantity: { type: number, required: true }
+    unit_cost: { type: money, required: true }
+
+  time_entry:
+    work_order: { type: ref, to: work_order, required: true }
+    technician: { type: ref, to: technician, required: true }
+    start: { type: datetime, required: true }
+    end: { type: datetime, required: true }
+    rate: { type: money, required: true }
+
+  attachment:
+    work_order: { type: ref, to: work_order, required: true }
+    kind: { type: choice, of: [photo, signature, document], required: true }
+    file: { type: file, required: true }
+    taken_at: { type: datetime }
+
+workflow:
+  entity: work_order
+  states: [requested, approved, rejected, scheduled, in_progress, on_hold, completed, closed]
+  initial: requested
+  moves:
+    - { name: approve, from: requested, to: approved, who: approver }
+    - { name: reject, from: requested, to: rejected, who: approver, needs: [reason] }
+    - { name: schedule, from: approved, to: scheduled, who: dispatcher, needs: [technician, slot_start] }
+    - { name: start, from: scheduled, to: in_progress, who: technician }
+    - { name: hold, from: in_progress, to: on_hold, who: technician, needs: [reason] }
+    - { name: resume, from: on_hold, to: in_progress, who: technician }
+    - { name: complete, from: in_progress, to: completed, who: technician, needs: [time_entries, customer_signoff] }
+    - { name: close, from: completed, to: closed, who: manager }   # once Invoicing exists: system, when the invoice is sent
+
+rules:
+  - name: due_by_from_priority
+    when: { entity: work_order, field: priority, changed: true }
+    do: { set: due_by, to: "now + sla_hours(priority)" }
+  - name: flag_over_cost_limit
+    when: { entity: work_order, cost: { over: cost_limit } }
+    do: { flag: cost_limit_exceeded }   # phase 2: start approvals.request
+
+roles:
+  requester: { create: [work_order, attachment], read: [own_requests, site, asset] }
+  approver: { read: [work_order, site, asset], move: [approve, reject] }
+  dispatcher: { read: [work_order, site, asset, technician], move: [schedule], update: [work_order] }
+  technician: { read: [own_jobs, site, asset, technician], create: [part_used, time_entry, attachment], move: [start, hold, resume, complete] }
+  manager: { read: [all], create: [site, asset, technician], update: [site, asset, technician], move: [close] }
+
+# Screens, drawn by the screen renderer. Nothing here is hand-built for work orders.
+forms:
+  request_form:
+    title: Request a job
+    role: requester
+    kind: create
+    entity: work_order
+    fields: [title, site, asset, priority, description]
+  my_requests:
+    title: My requests
+    role: requester
+    kind: list
+    entity: work_order
+    columns: [number, title, status, priority, due_by, reason]
+  approvals:
+    title: Requests to approve
+    role: approver
+    kind: list
+    entity: work_order
+    filter: { status: requested }
+    columns: [number, title, site, priority, requester]
+    actions: [approve, reject]
+  schedule_board:
+    title: Schedule board
+    role: dispatcher
+    kind: list
+    entity: work_order
+    filter: { status: approved }
+    columns: [number, title, site, asset, priority, due_by]
+    actions: [schedule]
+  my_jobs:
+    title: My jobs
+    role: technician
+    kind: list
+    entity: work_order
+    columns: [number, title, site, status, due_by]
+    actions: [start, hold, resume]
+    children: [part_used, time_entry]
+  signoff:
+    title: Sign-off
+    role: technician
+    kind: signoff
+    entity: work_order
+    move: complete
+  reports:
+    title: Reports
+    role: manager
+    kind: report
+    reports: [overdue, cost_per_site]
+    list: { entity: work_order, filter: { status: completed }, columns: [number, title, site, cost_limit_exceeded], actions: [close] }
+
+events: [work_order.created, work_order.moved, work_order.completed]

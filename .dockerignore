@@ -1,0 +1,10 @@
+.git
+.venv
+.pytest_cache
+.claude
+.dev-credentials.json
+.env
+**/__pycache__
+tests
+examples
+infra

@@ -1,0 +1,373 @@
+// Screen renderer: draws every screen from /api/_spec. Nothing here knows about work orders.
+"use strict";
+
+let KC = "", CLIENT = "";                 // from /api/config; one Keycloak realm per tenant, named t-<tenant>
+const $main = document.getElementById("main");
+let SPEC = null;
+const labelCache = {};                    // entity -> {id: label}
+
+// ---------- tiny DOM helper (text only, never HTML) ----------
+function h(tag, attrs = {}, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === false || v == null) continue;
+    if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (k === "class") el.className = v;
+    else el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const kid of kids.flat()) if (kid != null && kid !== false) el.append(kid instanceof Node ? kid : String(kid));
+  return el;
+}
+const human = s => s.replace(/_/g, " ").replace(/^./, c => c.toUpperCase());
+function toast(msg) { const t = document.getElementById("toast"); t.textContent = msg; t.className = "show"; clearTimeout(t._h); t._h = setTimeout(() => t.className = "", 3500); }
+
+// ---------- sign-in: OpenID Connect code flow with PKCE ----------
+const b64url = buf => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const tenant = () => localStorage.getItem("tenant");
+const realmUrl = () => `${KC}/realms/t-${tenant()}/protocol/openid-connect`;
+const redirectUri = () => location.origin + location.pathname;
+
+async function login() {
+  const verifier = b64url(crypto.getRandomValues(new Uint8Array(32)));
+  const challenge = b64url(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier)));
+  const state = b64url(crypto.getRandomValues(new Uint8Array(16)));
+  sessionStorage.setItem("pkce", JSON.stringify({ verifier, state, hash: location.hash }));
+  const q = new URLSearchParams({ client_id: CLIENT, redirect_uri: redirectUri(), response_type: "code",
+    scope: "openid", code_challenge: challenge, code_challenge_method: "S256", state });
+  location.assign(`${realmUrl()}/auth?${q}`);
+}
+
+async function tokenRequest(body) {
+  const r = await fetch(`${realmUrl()}/token`, { method: "POST", body: new URLSearchParams({ client_id: CLIENT, ...body }) });
+  if (!r.ok) throw new Error("sign-in failed");
+  const t = await r.json();
+  t.expires_at = Date.now() + (t.expires_in - 20) * 1000;
+  sessionStorage.setItem("tokens", JSON.stringify(t));
+  return t;
+}
+
+async function finishLogin() {
+  const p = new URLSearchParams(location.search);
+  if (!p.get("code")) return false;
+  const saved = JSON.parse(sessionStorage.getItem("pkce") || "{}");
+  history.replaceState(null, "", redirectUri() + (saved.hash || ""));
+  if (p.get("state") !== saved.state) throw new Error("sign-in state did not match; try again");
+  await tokenRequest({ grant_type: "authorization_code", code: p.get("code"), redirect_uri: redirectUri(), code_verifier: saved.verifier });
+  sessionStorage.removeItem("pkce");
+  return true;
+}
+
+async function accessToken() {
+  let t = JSON.parse(sessionStorage.getItem("tokens") || "null");
+  if (!t) return null;
+  if (Date.now() > t.expires_at) {
+    try { t = await tokenRequest({ grant_type: "refresh_token", refresh_token: t.refresh_token }); }
+    catch { sessionStorage.removeItem("tokens"); return null; }
+  }
+  return t.access_token;
+}
+
+function logout() {
+  const t = JSON.parse(sessionStorage.getItem("tokens") || "{}");
+  sessionStorage.removeItem("tokens");
+  const q = new URLSearchParams({ client_id: CLIENT, post_logout_redirect_uri: redirectUri() });
+  if (t.id_token) q.set("id_token_hint", t.id_token);
+  location.assign(`${realmUrl()}/logout?${q}`);
+}
+
+// ---------- API ----------
+async function api(path, opts = {}) {
+  const token = await accessToken();
+  if (!token) { await login(); throw new Error("signing in"); }
+  const headers = { Authorization: `Bearer ${token}`, ...(opts.json ? { "Content-Type": "application/json" } : {}) };
+  const r = await fetch(`/api${path}`, { method: opts.method || "GET", headers, body: opts.json ? JSON.stringify(opts.json) : opts.body });
+  const body = r.headers.get("content-type")?.includes("json") ? await r.json() : null;
+  if (!r.ok) {
+    const d = body?.detail;
+    const msg = typeof d === "string" ? d : d?.message ? `${d.message}` : `request failed (${r.status})`;
+    const err = new Error(msg); err.status = r.status; err.missing = d?.missing || []; throw err;
+  }
+  return body;
+}
+
+// ---------- values ----------
+const fieldsOf = e => SPEC.entities[e]?.fields || {};
+function labelOf(entity, row) {
+  const f = fieldsOf(entity);
+  for (const k of ["number", "name", "serial", "title", "part"]) if (f[k] && row[k]) return row[k];
+  return row.id?.slice(0, 8);
+}
+async function labels(entity) {
+  if (labelCache[entity]) return labelCache[entity];
+  labelCache[entity] = {};
+  if (!SPEC.entities[entity]) return labelCache[entity];
+  try {
+    const { items } = await api(`/${entity}?limit=200`);
+    for (const r of items) labelCache[entity][r.id] = labelOf(entity, r);
+  } catch { /* the caller may not read this entity: show ids */ }
+  return labelCache[entity];
+}
+function show(entity, name, v) {
+  if (v == null || v === "") return "";
+  const f = fieldsOf(entity)[name] || {};
+  if (name === "status") return h("span", { class: "status" }, human(v));
+  if (f.type === "money") return (v / 100).toFixed(2);
+  if (f.type === "datetime" || name.endsWith("_at")) {
+    const d = new Date(v), late = name === "due_by" && d < new Date();
+    return h("span", { class: late ? "late" : "" }, d.toLocaleString([], { dateStyle: "medium", timeStyle: "short" }));
+  }
+  if (f.type === "bool") return v ? "Yes" : "No";
+  if (f.type === "choice") return human(v);
+  if (f.type === "list") return v.join(", ");
+  if (f.type === "ref" && f.to !== "user") return labelCache[f.to]?.[v] || String(v).slice(0, 8);
+  if (f.type === "ref" && f.to === "user") return v === SPEC.user_id ? "You" : "—";
+  return String(v);
+}
+
+// One input per field, from its type in the spec.
+async function input(entity, name, value) {
+  const f = fieldsOf(entity)[name] || { type: "text" };
+  const attrs = { name, required: f.required && f.type !== "bool" };
+  if (f.type === "long_text") return h("textarea", attrs, value || "");
+  if (f.type === "choice") return h("select", attrs, f.required ? null : h("option", { value: "" }, ""),
+    f.of.map(o => h("option", { value: o, selected: (value ?? f.default) === o }, human(o))));
+  if (f.type === "ref" && f.to !== "user") {
+    const opts = await labels(f.to);
+    return h("select", attrs, h("option", { value: "" }, f.required ? "Choose…" : "None"),
+      Object.entries(opts).map(([id, l]) => h("option", { value: id, selected: value === id }, l)));
+  }
+  if (f.type === "datetime") return h("input", { ...attrs, type: "datetime-local" });
+  if (f.type === "date") return h("input", { ...attrs, type: "date", value: value || "" });
+  if (f.type === "number") return h("input", { ...attrs, type: "number", step: "any", value: value ?? "" });
+  if (f.type === "money") return h("input", { ...attrs, type: "number", step: "0.01", min: "0", value: value != null ? value / 100 : "" });
+  if (f.type === "bool") return h("input", { ...attrs, type: "checkbox", checked: !!value });
+  return h("input", { ...attrs, type: "text", value: value || "", placeholder: f.type === "list" ? "comma, separated" : null });
+}
+function readInputs(entity, form) {
+  const out = {};
+  for (const el of form.querySelectorAll("[name]")) {
+    const f = fieldsOf(entity)[el.name] || {};
+    let v = el.type === "checkbox" ? el.checked : el.value;
+    if (v === "" && f.type !== "bool") continue;
+    if (f.type === "number") v = Number(v);
+    if (f.type === "money") v = Math.round(Number(v) * 100);
+    if (f.type === "datetime") v = new Date(v).toISOString();
+    if (f.type === "list") v = v.split(",").map(s => s.trim()).filter(Boolean);
+    out[el.name] = v;
+  }
+  return out;
+}
+async function fieldset(entity, names, values = {}) {
+  const els = [];
+  for (const n of names) els.push(h("label", {}, human(n) + (fieldsOf(entity)[n]?.required ? "" : " (optional)"), await input(entity, n, values[n])));
+  return els;
+}
+
+// ---------- screens ----------
+const kinds = { create: screenCreate, list: screenList, signoff: screenSignoff, report: screenReport };
+
+async function screenCreate(form) {
+  const err = h("p", { class: "error", role: "alert" });
+  const el = h("form", { class: "fields card" }, await fieldset(form.entity, form.fields), err,
+    h("div", { class: "actions" }, h("button", { class: "primary", type: "submit" }, "Send")));
+  el.addEventListener("submit", async ev => {
+    ev.preventDefault(); err.textContent = "";
+    try {
+      const r = await api(`/${form.entity}`, { method: "POST", json: readInputs(form.entity, el) });
+      toast(`${labelOf(form.entity, r)} created`); el.reset();
+    } catch (e) { err.textContent = e.message; }
+  });
+  return [el];
+}
+
+function movesFrom(row, allowed) {
+  const mine = SPEC.moves.filter(m => allowed.includes(m.name) && m.from === row.status);
+  return mine;
+}
+
+async function moveButton(entity, row, m, after) {
+  const fieldNeeds = m.needs.filter(n => fieldsOf(entity)[n]);
+  const box = h("div");
+  const btn = h("button", { type: "button", onclick: async () => {
+    if (!fieldNeeds.length) return doMove({});
+    if (box.firstChild) { box.replaceChildren(); return; }
+    const err = h("p", { class: "error", role: "alert" });
+    const f = h("form", { class: "inline" }, await fieldset(entity, fieldNeeds, row), err,
+      h("div", { class: "actions" }, h("button", { class: "primary", type: "submit" }, human(m.name))));
+    f.addEventListener("submit", async ev => { ev.preventDefault(); err.textContent = ""; await doMove(readInputs(entity, f), err); });
+    box.replaceChildren(f);
+  } }, human(m.name));
+  async function doMove(values, err) {
+    try {
+      await api(`/${entity}/${row.id}/moves/${m.name}`, { method: "POST", json: { version: row.version, ...values } });
+      toast(`${labelOf(entity, row)}: ${human(m.name)} done`); after();
+    } catch (e) {
+      const msg = e.missing.length ? `${e.message}` : e.message;
+      if (err) err.textContent = msg; else toast(msg);
+    }
+  }
+  return [btn, box];
+}
+
+async function table(def, { onRow } = {}) {
+  const { entity, columns, filter = {}, actions = [] } = def;
+  for (const c of columns) { const f = fieldsOf(entity)[c]; if (f?.type === "ref" && f.to !== "user") await labels(f.to); }
+  const q = new URLSearchParams(filter);
+  const { items } = await api(`/${entity}?${q}&limit=100`);
+  if (!items.length) return [h("p", { class: "quiet" }, "Nothing here.")];
+  const wrap = h("div");
+  const rows = [];
+  for (const row of items) {
+    const cells = columns.map((c, i) => h("td", { class: i > 2 ? "hide-sm" : "" }, show(entity, c, row[c])));
+    const acts = [];
+    for (const m of movesFrom(row, actions)) acts.push(...await moveButton(entity, row, m, () => render()));
+    if (onRow) acts.push(h("button", { type: "button", onclick: () => onRow(row) }, "Open"));
+    rows.push(h("tr", {}, cells, h("td", {}, h("div", { class: "actions" }, acts))));
+  }
+  wrap.append(h("table", {}, h("thead", {}, h("tr", {}, columns.map((c, i) => h("th", { class: i > 2 ? "hide-sm" : "" }, human(c))), h("th", {}, ""))), h("tbody", {}, rows)));
+  return [wrap];
+}
+
+async function screenList(form) {
+  const out = await table(form, form.children ? { onRow: row => { location.hash = `#/${SPEC.current}/${row.id}`; } } : {});
+  return out;
+}
+
+async function screenDetail(form, id) {
+  const entity = form.entity;
+  const row = await api(`/${entity}/${id}`);
+  const head = h("div", { class: "card" },
+    h("h2", {}, `${labelOf(entity, row)} · ${row.title || ""}`),
+    h("p", {}, show(entity, "status", row.status), " ", row.due_by ? ["Due by ", show(entity, "due_by", row.due_by)] : ""),
+    row.description ? h("p", {}, row.description) : null,
+    h("div", { class: "actions" }, (await Promise.all(movesFrom(row, row.allowed_moves || []).map(m => moveButton(entity, row, m, () => render())))).flat()));
+  const parts = [h("p", {}, h("a", { href: `#/${SPEC.current}` }, "← Back")), head];
+  const grid = h("div", { class: "detail" });
+  for (const child of form.children || []) {
+    const ref = Object.entries(fieldsOf(child)).find(([, f]) => f.type === "ref" && f.to === entity)[0];
+    const shown = Object.keys(fieldsOf(child)).filter(n => n !== ref && !fieldsOf(child)[n].computed);
+    const listed = await table({ entity: child, columns: shown, filter: { [ref]: id } });
+    const err = h("p", { class: "error", role: "alert" });
+    const defaults = {};
+    if (fieldsOf(child).technician && SPEC.entities.technician) {
+      const mine = await api(`/technician?user=${encodeURIComponent(SPEC.user_id)}`).catch(() => ({ items: [] }));
+      if (mine.items[0]) defaults.technician = mine.items[0].id;
+    }
+    const add = h("form", { class: "inline" }, await fieldset(child, shown, defaults), err,
+      h("div", { class: "actions" }, h("button", { class: "primary", type: "submit" }, `Add ${human(child).toLowerCase()}`)));
+    add.addEventListener("submit", async ev => {
+      ev.preventDefault(); err.textContent = "";
+      try { await api(`/${child}`, { method: "POST", json: { ...readInputs(child, add), [ref]: id } }); render(); }
+      catch (e) { err.textContent = e.message; }
+    });
+    grid.append(h("section", { class: "card" }, h("h2", {}, human(child)), listed, SPEC.entities[child].can_create ? add : null));
+  }
+  parts.push(grid);
+  return parts;
+}
+
+async function screenSignoff(form) {
+  const m = SPEC.moves.find(x => x.name === form.move);
+  const { items } = await api(`/${form.entity}?status=${encodeURIComponent(m.from)}&limit=100`);
+  if (!items.length) return [h("p", { class: "quiet" }, `No jobs are ${human(m.from).toLowerCase()}.`)];
+  const sel = h("select", { name: "job", required: true }, items.map(r => h("option", { value: r.id }, `${labelOf(form.entity, r)} · ${r.title}`)));
+  const canvas = h("canvas", { class: "sign", "aria-label": "Signature pad" });
+  const err = h("p", { class: "error", role: "alert" });
+  let drawn = false;
+  setTimeout(() => {
+    canvas.width = canvas.clientWidth * devicePixelRatio; canvas.height = canvas.clientHeight * devicePixelRatio;
+    const g = canvas.getContext("2d"); g.lineWidth = 2 * devicePixelRatio; g.lineCap = "round";
+    let down = false;
+    const at = e => { const r = canvas.getBoundingClientRect(); return [(e.clientX - r.left) * devicePixelRatio, (e.clientY - r.top) * devicePixelRatio]; };
+    canvas.onpointerdown = e => { down = true; g.beginPath(); g.moveTo(...at(e)); canvas.setPointerCapture(e.pointerId); };
+    canvas.onpointermove = e => { if (down) { g.lineTo(...at(e)); g.stroke(); drawn = true; } };
+    canvas.onpointerup = () => { down = false; };
+  });
+  const clear = h("button", { type: "button", onclick: () => { canvas.getContext("2d").clearRect(0, 0, canvas.width, canvas.height); drawn = false; } }, "Clear");
+  const submit = h("button", { class: "primary", type: "button", onclick: async () => {
+    err.textContent = "";
+    if (!drawn) { err.textContent = "The requester signs in the box first."; return; }
+    submit.disabled = true;
+    try {
+      const blob = await new Promise(r => canvas.toBlob(r, "image/png"));
+      const fd = new FormData(); fd.append("file", blob, "signature.png");
+      const up = await api("/files", { method: "POST", body: fd });
+      const job = items.find(r => r.id === sel.value);
+      const ref = Object.entries(fieldsOf("attachment")).find(([, f]) => f.type === "ref" && f.to === form.entity)[0];
+      const att = await api("/attachment", { method: "POST", json: { [ref]: job.id, kind: "signature", file: up.file, taken_at: new Date().toISOString() } });
+      const fresh = await api(`/${form.entity}/${job.id}`);
+      const signField = m.needs.find(n => fieldsOf(form.entity)[n]?.to === "attachment");
+      await api(`/${form.entity}/${job.id}/moves/${m.name}`, { method: "POST", json: { version: fresh.version, [signField]: att.id } });
+      toast(`${labelOf(form.entity, job)} ${human(m.to).toLowerCase()}`); render();
+    } catch (e) {
+      err.textContent = e.missing.length ? `Not yet: ${e.missing.map(human).join(", ")} missing.` : e.message;
+      submit.disabled = false;
+    }
+  } }, `Sign and ${human(m.name).toLowerCase()}`);
+  return [h("div", { class: "card fields" }, h("label", {}, "Job", sel), h("p", { class: "quiet" }, "The requester signs below to confirm the job is done."), canvas, err,
+    h("div", { class: "actions" }, clear, submit))];
+}
+
+async function screenReport(form) {
+  const out = [];
+  for (const name of form.reports || []) {
+    const { items } = await api(`/reports/${name}`);
+    out.push(h("h2", {}, human(name)));
+    if (!items.length) { out.push(h("p", { class: "quiet" }, "Nothing here.")); continue; }
+    const cols = Object.keys(items[0]).filter(k => k !== "id");
+    out.push(h("table", {}, h("thead", {}, h("tr", {}, cols.map(c => h("th", {}, human(c))))),
+      h("tbody", {}, items.map(r => h("tr", {}, cols.map(c => {
+        const money = ["parts", "time", "total"].includes(c);
+        return h("td", { class: money || c === "jobs" ? "num" : "" }, money ? (r[c] / 100).toFixed(2) : c === "due_by" ? show("work_order", "due_by", r[c]) : c === "status" ? show("work_order", "status", r[c]) : String(r[c] ?? ""));
+      }))))));
+  }
+  if (form.list) { out.push(h("h2", {}, `${human(form.list.filter?.status || "")} jobs`)); out.push(...await table(form.list)); }
+  return out;
+}
+
+// ---------- shell ----------
+async function render() {
+  const [, name, id] = (location.hash || "").split("/");
+  const names = Object.keys(SPEC.forms);
+  SPEC.current = names.includes(name) ? name : names[0];
+  for (const a of document.querySelectorAll("#nav a")) {
+    if (a.dataset.name === SPEC.current) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
+  }
+  if (!SPEC.current) { $main.replaceChildren(h("p", {}, "You have no screens. Ask an admin for a role.")); return; }
+  const form = SPEC.forms[SPEC.current];
+  $main.replaceChildren(h("p", { class: "quiet" }, "Loading…"));
+  try {
+    const body = id && form.kind === "list" ? await screenDetail(form, id) : await kinds[form.kind](form);
+    $main.replaceChildren(h("h1", {}, form.title || human(SPEC.current)), ...body);
+  } catch (e) {
+    if (e.message !== "signing in") $main.replaceChildren(h("h1", {}, form.title), h("p", { class: "error" }, e.message));
+  }
+}
+
+function askTenant() {
+  const inp = h("input", { name: "tenant", required: true, pattern: "[a-z][a-z0-9-]{1,40}", value: tenant() || "pilot-it" });
+  const f = h("form", { class: "fields card" }, h("label", {}, "Organisation", inp), h("button", { class: "primary", type: "submit" }, "Sign in"));
+  f.addEventListener("submit", ev => { ev.preventDefault(); localStorage.setItem("tenant", inp.value); login(); });
+  $main.replaceChildren(h("h1", {}, "Sign in"), f);
+}
+
+async function start() {
+  try {
+    const cfg = await (await fetch("/api/config")).json();
+    KC = cfg.keycloak_url; CLIENT = cfg.client_id;
+  } catch (e) { $main.replaceChildren(h("p", { class: "error" }, "Could not load settings.")); return; }
+  const p = new URLSearchParams(location.search);
+  if (p.get("tenant")) localStorage.setItem("tenant", p.get("tenant"));
+  if (!tenant()) return askTenant();
+  try { await finishLogin(); } catch (e) { $main.replaceChildren(h("p", { class: "error" }, e.message)); return; }
+  if (!(await accessToken())) return askTenant();
+  try {
+    SPEC = await api("/_spec");
+    SPEC.user_id = (await api("/me")).user_id;
+  } catch (e) { if (e.message !== "signing in") $main.replaceChildren(h("p", { class: "error" }, e.message)); return; }
+  document.getElementById("nav").replaceChildren(...Object.entries(SPEC.forms).map(([n, f]) => h("a", { href: `#/${n}`, "data-name": n }, f.title || human(n))));
+  document.getElementById("who").replaceChildren(`${SPEC.username} · ${SPEC.tenant}`, h("button", { type: "button", onclick: logout }, "Sign out"));
+  window.addEventListener("hashchange", render);
+  render();
+}
+start();

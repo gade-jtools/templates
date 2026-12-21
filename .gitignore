@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.dev-credentials.json
+.env
+
+# Terraform
+infra/aws/.terraform/
+infra/aws/*.tfstate*
+infra/aws/terraform.tfvars

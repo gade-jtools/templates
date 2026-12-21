@@ -1,0 +1,8 @@
+# Copy to terraform.tfvars and fill in. terraform.tfvars is git-ignored.
+region          = "us-east-1"
+app_host        = "workorders.example.com"
+auth_host       = "auth.example.com"
+certificate_arn = "arn:aws:acm:us-east-1:123456789012:certificate/replace-me"
+admin_cidrs     = ["203.0.113.10/32"] # your office or VPN address
+mail_from       = "workorders@example.com"
+# postmark_server_token: pass with TF_VAR_postmark_server_token rather than writing it here.

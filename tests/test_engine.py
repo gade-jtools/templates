@@ -160,3 +160,19 @@ def test_due_timers_notify_the_right_people(as_, world):
     assert timers(job) == []
     mine = client.get("/api/notifications", headers=as_("dispatcher1")).json()["items"]
     assert any(job["number"] in n["message"] for n in mine)
+
+
+def test_technician_logs_time_only_as_themselves(as_, world):
+    job = new_job(as_, world)
+    job = ok(move(as_, "approver1", job, "approve"))
+    job = ok(move(as_, "dispatcher1", job, "schedule", technician=world["tech"]["technician1"]["id"],
+                  slot_start="2026-12-22T10:00:00+00:00"))
+    entry = {"work_order": job["id"], "start": "2026-12-22T10:00:00+00:00",
+             "end": "2026-12-22T11:00:00+00:00", "rate": 4000}
+
+    # Naming a colleague is refused; leaving it out means "me".
+    r = client.post("/api/time_entry", headers=as_("technician1"),
+                    json={**entry, "technician": world["tech"]["technician2"]["id"]})
+    assert r.status_code == 403 and "only name yourself" in r.text
+    r = client.post("/api/time_entry", headers=as_("technician1"), json=entry)
+    assert r.status_code == 201 and r.json()["technician"] == world["tech"]["technician1"]["id"]

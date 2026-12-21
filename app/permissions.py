@@ -9,6 +9,8 @@ A child entity (one with a ref to the workflow entity, such as part_used) has no
 scope of its own when not named: the caller may read a child if they may read its
 parent work order. Creating any record that refers to another record needs read
 access to that record, so a technician can add parts only to their own jobs.
+A caller who sees only their own jobs may also only name themselves where a
+record points at a technician (their own time, never a colleague's).
 """
 from __future__ import annotations
 
@@ -47,6 +49,11 @@ class Permissions:
 
     def moves(self, caller: Caller) -> set[str]:
         return self._grants(caller, "move")
+
+    def technician_self_only(self, caller: Caller) -> bool:
+        """True for a caller who sees only their own jobs (a technician, not a manager)."""
+        reads = self._grants(caller, "read")
+        return "own_jobs" in reads and not ("all" in reads or self.wf_entity in reads)
 
     def _parent_ref(self, entity: str) -> str | None:
         """The field on a child entity that points at the workflow entity."""

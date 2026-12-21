@@ -35,6 +35,9 @@ SYSTEM = ("id", "created_at", "created_by", "updated_at", "updated_by", "version
 MAX_PAGE = 200
 
 
+
+SELF_TECHNICIAN = object()  # placeholder: "the caller's own technician record"
+
 def build_router(spec: Spec) -> APIRouter:
     router = APIRouter(prefix="/api")
     perms = Permissions(spec)
@@ -146,6 +149,9 @@ def build_router(spec: Spec) -> APIRouter:
             ).fetchone()
             if not found:
                 raise deny(caller, action, entity, None, f"{entity}.{name}: no {f.to} you can see with that id")
+            if f.to == "technician" and perms.technician_self_only(caller) and not conn.execute(
+                    'SELECT 1 FROM technician WHERE id = %s AND "user" = %s', (v, caller.user_id)).fetchone():
+                raise deny(caller, action, entity, None, f"{entity}.{name}: you may only name yourself")
 
     def writable(entity: str, body: dict) -> dict[str, Field]:
         fields = entity_fields(entity)
@@ -250,9 +256,17 @@ def build_router(spec: Spec) -> APIRouter:
                 values[name] = coerce(entity, f, body[name])
             elif f.type == "ref" and f.to == "user" and f.required:
                 values[name] = caller.user_id          # e.g. requester: whoever creates it
+            elif f.type == "ref" and f.to == "technician" and f.required and perms.technician_self_only(caller):
+                values[name] = SELF_TECHNICIAN         # filled in below: the caller's own technician record
             elif f.required and f.default is None:
                 raise HTTPException(422, f"{entity}.{name} is required")
         with connect(caller) as conn:
+            for name, v in values.items():
+                if v is SELF_TECHNICIAN:
+                    me = conn.execute('SELECT id FROM technician WHERE "user" = %s', (caller.user_id,)).fetchone()
+                    if not me:
+                        raise HTTPException(422, f"{entity}.{name}: you have no technician record")
+                    values[name] = me["id"]
             check_refs_readable(conn, caller, entity, values, "create")
             names = ["created_by", "updated_by", *values]
             try:

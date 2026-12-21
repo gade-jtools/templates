@@ -120,7 +120,7 @@ forms:
     role: technician
     kind: list
     entity: work_order
-    columns: [number, title, site, status, due_by]
+    columns: [number, title, status, due_by, site]   # phones show the first three
     filter: { status: "scheduled,in_progress,on_hold" }   # finished jobs drop off the list
     actions: [start, hold, resume]
     children: [part_used, time_entry]

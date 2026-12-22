@@ -15,7 +15,7 @@ import psycopg
 from botocore.exceptions import ClientError
 from psycopg import sql
 
-from app.config import ROLES, settings
+from app.config import settings
 from app import storage
 from app.keycloak import keycloak_admin
 from app.tenancy import Tenant, audit, platform_conn, tenant_by_slug
@@ -80,6 +80,7 @@ def ensure_realm(t: Tenant) -> None:
             },
             f"realm {t.realm}",
         )
+        from app.main import ROLES   # the loaded templates' roles
         for role in ROLES:
             _create(kc, f"/{t.realm}/roles", {"name": role}, f"role {role}")
         _create(

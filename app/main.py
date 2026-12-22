@@ -7,7 +7,7 @@ from fastapi import FastAPI
 from . import spec as spec_mod
 from .api import build_router
 from .screens_api import build_screens_router
-from .auth import Caller, CallerDep
+from .auth import Caller, CallerDep, use_roles
 
 TEMPLATES = Path(__file__).resolve().parent.parent / "templates"
 # Comma-separated in SPEC_PATHS to load others; all are combined and checked as one.
@@ -16,6 +16,8 @@ SPEC_PATHS = [Path(p) for p in os.getenv("SPEC_PATHS", "").split(",") if p] or [
 
 # Read and check the specs at start-up: a spec that fails its checks stops the app starting.
 SPEC = spec_mod.load_all(SPEC_PATHS)
+ROLES = list(SPEC.roles)     # every role the loaded templates define
+use_roles(ROLES)
 
 app = FastAPI(title="Business app templates", version="0.6.0")
 

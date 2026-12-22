@@ -42,6 +42,3 @@ class Settings:
 
 
 settings = Settings()
-
-# Roles come from the Work orders spec; the setup script creates them in each realm.
-ROLES = ["requester", "approver", "dispatcher", "technician", "manager"]

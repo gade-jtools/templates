@@ -13,7 +13,8 @@ from pathlib import Path
 import httpx
 import pytest
 
-from app.config import ROLES, settings
+from app.config import settings
+from app.main import ROLES
 
 ROOT = Path(__file__).resolve().parent.parent
 CREDS = ROOT / ".dev-credentials.json"

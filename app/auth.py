@@ -9,7 +9,7 @@ from functools import lru_cache
 import jwt
 from fastapi import Depends, HTTPException, Request
 
-from .config import ROLES, settings
+from .config import settings
 from .tenancy import Tenant, tenant_by_realm
 
 ISSUER_PREFIX = f"{settings.keycloak_url}/realms/"
@@ -72,8 +72,18 @@ def verify_token(token: str) -> Caller:
         tenant=tenant,
         user_id=claims["sub"],
         username=claims.get("preferred_username", ""),
-        roles=frozenset(realm_roles & set(ROLES)),
+        roles=frozenset(realm_roles & _KNOWN_ROLES),
     )
+
+
+# The roles the loaded templates define (their specs' `roles:`); set once at start-up by
+# use_roles. A token's other realm roles (Keycloak's own defaults) are ignored.
+_KNOWN_ROLES: frozenset[str] = frozenset()
+
+
+def use_roles(roles) -> None:
+    global _KNOWN_ROLES
+    _KNOWN_ROLES = frozenset(roles)
 
 
 def current_caller(request: Request) -> Caller:

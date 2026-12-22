@@ -10,7 +10,7 @@ import secrets
 import sys
 from pathlib import Path
 
-from app.config import ROLES
+from app.main import ROLES
 from app.tenancy import tenant_by_slug
 from app.keycloak import keycloak_admin
 

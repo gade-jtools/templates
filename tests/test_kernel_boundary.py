@@ -11,9 +11,6 @@ ALLOWED = {
     "app/api.py": {
         "technician": 5
     },
-    "app/config.py": {
-        "technician": 1
-    },
     "app/engine.py": {
         "due_by": 12,
         "escalate_manager_after_minutes": 1,

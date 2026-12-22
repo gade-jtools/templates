@@ -59,6 +59,14 @@ def test_signed_in_user_resolves_to_their_tenant():
     assert body["roles"] == [info["role"]]
 
 
+def test_only_roles_the_templates_define_count(monkeypatch):
+    import app.auth as auth
+    _, info = _user("pilot-it")
+    token = token_for("pilot-it")
+    monkeypatch.setattr(auth, "_KNOWN_ROLES", auth._KNOWN_ROLES - {info["role"]})
+    assert me(token).json()["roles"] == []        # a realm role no loaded template defines is ignored
+
+
 def test_each_tenant_resolves_separately():
     assert me(token_for("other-co")).json()["tenant"] == "other-co"
 

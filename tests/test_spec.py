@@ -87,6 +87,23 @@ def test_role_names_unknown_move():
     assert any("unknown 'cancel'" in p for p in refused(raw))
 
 
+def test_mine_scope_needs_a_sign_in_or_person_field():
+    for scope, says in [("mine.reviewer", "no workflow record has a field 'reviewer'"),
+                        ("mine.site", "no workflow record has a field 'site'")]:   # site is no person record
+        raw = base()
+        raw["roles"]["technician"]["read"].append(scope)
+        assert any(says in p for p in refused(raw)), scope
+
+
+def test_person_records_are_records_with_a_unique_sign_in():
+    s = both(WORK_ORDERS.read_text())
+    assert spec.person_user_field(s, "technician") == "user"
+    assert spec.person_user_field(s, "site") is None
+    assert spec.mine_target(s, "work_order", "technician") == "technician"
+    assert spec.mine_target(s, "work_order", "requester") == "user"
+    assert spec.mine_target(s, "work_order", "site") is None
+
+
 def test_rule_on_unknown_field():
     raw = base()
     raw["rules"][0]["when"]["field"] = "urgency"

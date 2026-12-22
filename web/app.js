@@ -97,8 +97,11 @@ async function api(path, opts = {}) {
 const fieldsOf = e => SPEC.entities[e]?.fields || {};
 function labelOf(entity, row) {
   const f = fieldsOf(entity);
-  for (const k of ["number", "name", "serial", "title", "part"]) if (f[k] && row[k]) return row[k];
+  // A record's name: its number, name or title, else its first unique text field, else its first text.
+  for (const k of ["number", "name", "title"]) if (f[k] && row[k]) return row[k];
+  for (const [k, d] of Object.entries(f)) if (d.type === "text" && d.unique && row[k]) return row[k];
   for (const [k, d] of Object.entries(f)) if (d.type === "ref" && d.to === "user" && peopleCache[row[k]]) return peopleCache[row[k]];
+  for (const [k, d] of Object.entries(f)) if (d.type === "text" && row[k]) return row[k];
   return row.id?.slice(0, 8);
 }
 async function labels(entity) {
@@ -294,9 +297,12 @@ async function screenDetail(form, id) {
     const listed = await table({ entity: child, columns: shown, filter: { [ref]: id } });
     const err = h("p", { class: "error", role: "alert" });
     const defaults = {};
-    if (fieldsOf(child).technician && SPEC.entities.technician) {
-      const mine = await api(`/technician?user=${encodeURIComponent(SPEC.user_id)}`).catch(() => ({ items: [] }));
-      if (mine.items[0]) defaults.technician = mine.items[0].id;
+    // Fields pointing at a person record (one sign-in, one record) start as the caller's own.
+    for (const [n, f] of Object.entries(fieldsOf(child))) {
+      const person = f.type === "ref" && SPEC.entities[f.to]?.person;
+      if (!person) continue;
+      const mine = await api(`/${f.to}?${person}=${encodeURIComponent(SPEC.user_id)}`).catch(() => ({ items: [] }));
+      if (mine.items[0]) defaults[n] = mine.items[0].id;
     }
     const add = h("form", { class: "inline" }, await fieldset(child, shown, defaults), err,
       h("div", { class: "actions" }, h("button", { class: "primary", type: "submit" }, `Add ${human(child).toLowerCase()}`)));

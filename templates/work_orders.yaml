@@ -96,10 +96,10 @@ rules:
     do: { subject_move: hold, note_from: decision_note, notify_role: dispatcher }
 
 roles:
-  requester: { create: [work_order, attachment], read: [own_requests, site, asset] }
+  requester: { create: [work_order, attachment], read: [mine.requester, site, asset] }
   approver: { read: [work_order, site, asset], move: [approve, reject] }
   dispatcher: { read: [work_order, site, asset, technician], move: [schedule], update: [work_order] }
-  technician: { read: [own_jobs, site, asset, technician], create: [part_used, time_entry, attachment], move: [start, hold, resume, complete] }
+  technician: { read: [mine.technician, site, asset, technician], create: [part_used, time_entry, attachment], move: [start, hold, resume, complete] }
   manager: { read: [all], create: [site, asset, technician], update: [site, asset, technician], move: [close] }
 
 # Screens, drawn by the screen renderer. Nothing here is hand-built for work orders.

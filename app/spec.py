@@ -28,7 +28,8 @@ FIELD_TYPES = {
 }
 BUILTIN_REFS = {"user"}  # Keycloak user id; not a table
 SYSTEM_FIELDS = {"id", "created_at", "created_by", "updated_at", "updated_by", "version", "status"}
-READ_SCOPES = {"all", "own_requests", "own_jobs"}
+READ_SCOPES = {"all"}
+MINE = "mine."   # read scope mine.<field>: records whose <field> is the caller (see person_user_field)
 ROLE_KEYS = {"read", "create", "update", "move"}
 NAME = r"^[a-z][a-z0-9_]{0,40}$"
 
@@ -602,12 +603,38 @@ def _check_roles(spec: Spec, problems: list[str]) -> None:
             for item in items or []:
                 if key == "move":
                     ok = item in moves
+                elif key == "read" and isinstance(item, str) and item.startswith(MINE):
+                    ok = any(mine_target(spec, e, item[len(MINE):]) for e in spec.workflows)
+                    if not ok:
+                        problems.append(f"role '{role}' read {item}: no workflow record has a field "
+                                        f"'{item[len(MINE):]}' holding a sign-in or a person record")
+                        continue
                 elif key == "read":
                     ok = item in spec.entities or item in READ_SCOPES
                 else:
                     ok = item in spec.entities
                 if not ok:
                     problems.append(f"role '{role}' {key} names unknown '{item}'")
+
+
+def person_user_field(spec: Spec, entity: str) -> str | None:
+    """A person record links one sign-in to one record (e.g. technician.user): the name of
+    that unique ref-to-user field, or None if the entity is not a person record."""
+    for f in spec.entities.get(entity, {}).values():
+        if f.type == "ref" and f.to == "user" and f.unique:
+            return f.name
+    return None
+
+
+def mine_target(spec: Spec, entity: str, field_name: str) -> str | None:
+    """For scope mine.<field> on entity: 'user' if the field holds a sign-in, the person
+    entity if it points at a person record, else None."""
+    f = spec.entities.get(entity, {}).get(field_name)
+    if f is None or f.type != "ref":
+        return None
+    if f.to == "user":
+        return "user"
+    return f.to if person_user_field(spec, f.to) else None
 
 
 def _check_rules(spec: Spec, problems: list[str]) -> None:

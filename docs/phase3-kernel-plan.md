@@ -1,6 +1,6 @@
 # Phase 3: pull the shared kernel out of the two templates
 
-Status: steps 1 to 3 done (2026-12-21); 79 mentions left in 6 files. Written against commit 8508208 (109 tests).
+Status: steps 1 to 4 done (2026-12-21); 65 mentions left in 4 files. Written against commit 8508208 (109 tests).
 
 ## Goal
 
@@ -44,9 +44,11 @@ Each step keeps every test passing and is its own commit.
 3. **Roles from the specs (done).** Sign-in keeps the realm roles the loaded specs define;
    tenant setup creates those roles, and the dev-user script offers them. A new template's
    roles need no kernel change. Removes item 6.
-4. **Person records.** `technician` becomes the first person record. Scopes such as
-   `own_records` and the "only yourself" rule use whichever entity the spec names.
-   Removes item 4 and part of 8.
+4. **Person records (done).** A person record is any record with a unique link to a sign-in
+   (`technician.user`). The read scope `mine.<field>` replaces `own_requests` and `own_jobs`:
+   records whose field is the caller, directly or through their person record. "Name only
+   yourself" and "fill in yourself" follow from it, and the screens learn person records and
+   unique fields from the spec (also replacing the `serial` label rule). Removed 14 mentions.
 5. **Rollups.** Cost is declared as a sum over child records. Removes item 1.
 6. **Clock.** The due-by clock moves into a spec section with its field, priorities,
    reminder, escalation, paused and stopped states. Removes item 2 and part of 8.

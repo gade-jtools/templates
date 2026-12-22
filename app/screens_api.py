@@ -25,7 +25,7 @@ from .auth import Caller, CallerDep  # noqa: F401
 from .standins import caller_dep
 from .config import settings
 from .permissions import Permissions
-from .spec import Spec
+from .spec import Spec, person_user_field
 from .storage import s3
 
 MAX_FILE_BYTES = 10 * 1024 * 1024
@@ -82,7 +82,10 @@ def build_screens_router(spec: Spec) -> APIRouter:
             entities[ename] = {
                 "fields": {n: {"type": f.type, "required": f.required, "computed": f.computed,
                                "of": [c for c in f.of if c not in f.internal],
-                               "to": f.to, "default": f.default} for n, f in fields.items()},
+                               "to": f.to, "default": f.default, "unique": f.unique}
+                           for n, f in fields.items()},
+                # A person record (one sign-in, one record): the field holding the sign-in.
+                "person": person_user_field(spec, ename),
                 "can_create": perms.can(caller, "create", ename),
                 "can_update": perms.can(caller, "update", ename),
             }

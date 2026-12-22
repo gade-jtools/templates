@@ -81,7 +81,7 @@ rules:
     do: { notify_role: manager }
 
 roles:
-  requester: { create: [approval_request], read: [own_requests], move: [resubmit] }
+  requester: { create: [approval_request], read: [mine.requester], move: [resubmit] }
   approver: { read: [approval_request, stand_in], create: [stand_in],
               move: [approve_request, send_up, return_request, reject_request] }
   manager: { read: [all], move: [approve_level2, reject_level2] }

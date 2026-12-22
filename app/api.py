@@ -17,6 +17,7 @@ import datetime as dt
 import decimal
 import json
 import uuid
+from dataclasses import dataclass
 from typing import Any
 
 import psycopg
@@ -37,7 +38,10 @@ MAX_PAGE = 200
 
 
 
-SELF_TECHNICIAN = object()  # placeholder: "the caller's own technician record"
+@dataclass(frozen=True)
+class _Self:
+    """Placeholder for "the caller's own record" of a person entity, filled in at insert."""
+    person: str
 
 def build_router(spec: Spec) -> APIRouter:
     router = APIRouter(prefix="/api")
@@ -152,8 +156,7 @@ def build_router(spec: Spec) -> APIRouter:
             ).fetchone()
             if not found:
                 raise deny(caller, action, entity, None, f"{entity}.{name}: no {f.to} you can see with that id")
-            if f.to == "technician" and perms.technician_self_only(caller) and not conn.execute(
-                    'SELECT 1 FROM technician WHERE id = %s AND "user" = %s', (v, caller.user_id)).fetchone():
+            if f.to in perms.self_only_entities(caller) and v != perms.person_id(conn, caller, f.to):
                 raise deny(caller, action, entity, None, f"{entity}.{name}: you may only name yourself")
 
     def writable(entity: str, body: dict) -> dict[str, Field]:
@@ -295,18 +298,18 @@ def build_router(spec: Spec) -> APIRouter:
                 values[name] = coerce(entity, f, body[name])
             elif f.type == "ref" and f.to == "user" and f.required:
                 values[name] = caller.user_id          # e.g. requester: whoever creates it
-            elif f.type == "ref" and f.to == "technician" and f.required and perms.technician_self_only(caller):
-                values[name] = SELF_TECHNICIAN         # filled in below: the caller's own technician record
+            elif f.type == "ref" and f.required and f.to in perms.self_only_entities(caller):
+                values[name] = _Self(f.to)             # filled in below: the caller's own record
             elif f.required and f.default is None:
                 raise HTTPException(422, f"{entity}.{name} is required")
         check_pairs(entity, values)
         with connect(caller) as conn:
             for name, v in values.items():
-                if v is SELF_TECHNICIAN:
-                    me = conn.execute('SELECT id FROM technician WHERE "user" = %s', (caller.user_id,)).fetchone()
-                    if not me:
-                        raise HTTPException(422, f"{entity}.{name}: you have no technician record")
-                    values[name] = me["id"]
+                if isinstance(v, _Self):
+                    me = perms.person_id(conn, caller, v.person)
+                    if me is None:
+                        raise HTTPException(422, f"{entity}.{name}: you have no {v.person} record")
+                    values[name] = me
             check_refs_readable(conn, caller, entity, values, "create")
             names = ["created_by", "updated_by", *values]
             try:

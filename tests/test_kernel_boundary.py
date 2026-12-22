@@ -8,9 +8,6 @@ ALLOWED is empty. See docs/phase3-kernel-plan.md.
 from .kernel_boundary import mentions
 
 ALLOWED = {
-    "app/api.py": {
-        "technician": 5
-    },
     "app/engine.py": {
         "due_by": 12,
         "escalate_manager_after_minutes": 1,
@@ -22,9 +19,6 @@ ALLOWED = {
         "time_entry": 2,
         "unit_cost": 1,
         "work_order": 1
-    },
-    "app/permissions.py": {
-        "technician": 4
     },
     "app/screens_api.py": {
         "attachment": 3,
@@ -43,8 +37,6 @@ ALLOWED = {
     "web/app.js": {
         "attachment": 3,
         "due_by": 5,
-        "serial": 1,
-        "technician": 4,
         "work_order": 2
     }
 }

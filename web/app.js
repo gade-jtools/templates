@@ -20,7 +20,7 @@ function h(tag, attrs = {}, ...kids) {
   return el;
 }
 // Field names that read badly as words get a plain label instead.
-const LABELS = { subject_label: "For", subject_type: "For type", subject_id: "For record" };
+const LABELS = { subject_label: "For", subject_type: "For type", subject_id: "For record", kind: "Type" };
 const human = s => LABELS[s] || s.replace(/_/g, " ").replace(/^./, c => c.toUpperCase());
 function toast(msg) { const t = document.getElementById("toast"); t.textContent = msg; t.className = "show"; clearTimeout(t._h); t._h = setTimeout(() => t.className = "", 3500); }
 
@@ -143,7 +143,7 @@ async function input(entity, name, value) {
   const f = fieldsOf(entity)[name] || { type: "text" };
   const attrs = { name, required: f.required && f.type !== "bool" };
   if (f.type === "long_text") return h("textarea", attrs, value || "");
-  if (f.type === "choice") return h("select", attrs, f.required ? null : h("option", { value: "" }, ""),
+  if (f.type === "choice") return h("select", attrs, f.required || f.default != null ? null : h("option", { value: "" }, ""),
     f.of.map(o => h("option", { value: o, selected: (value ?? f.default) === o }, human(o))));
   if (f.type === "ref" && f.to === "user") {
     const { items } = await api(`/_people/choices?entity=${encodeURIComponent(entity)}&field=${encodeURIComponent(name)}`);
@@ -182,7 +182,9 @@ async function fieldset(entity, names, values = {}, required = []) {
     const must = fieldsOf(entity)[n]?.required || required.includes(n);
     const el = await input(entity, n, values[n]);
     if (must && fieldsOf(entity)[n]?.type !== "bool") el.required = true;
-    els.push(h("label", {}, human(n) + (must ? "" : " (optional)"), el));
+    const f = fieldsOf(entity)[n];
+    const preset = f?.type === "choice" && f.default != null;   // always has a value, so never "optional"
+    els.push(h("label", {}, human(n) + (must || preset ? "" : " (optional)"), el));
   }
   return els;
 }

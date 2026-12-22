@@ -75,7 +75,8 @@ def read(conn) -> dict:
 
 def plan(current: dict, *, tz: str | None = None, days: str | None = None, hours: str | None = None,
          sla: dict[str, str] | None = None, cost_limit: str | None = None,
-         approval_limit: str | None = None, remind_before: str | None = None, escalate_after: str | None = None) -> dict:
+         approval_limit: str | None = None, approval_remind: str | None = None,
+         approval_escalate: str | None = None, remind_before: str | None = None, escalate_after: str | None = None) -> dict:
     """Return the settings that would change, checked; raise SettingsError on any bad value."""
     wh = dict(current.get("working_hours") or {})
     if tz is not None:
@@ -105,6 +106,14 @@ def plan(current: dict, *, tz: str | None = None, days: str | None = None, hours
         changes["cost_limit"] = parse_money(cost_limit)
     if approval_limit is not None:
         changes["approval_level1_limit"] = parse_money(approval_limit)
+    if approval_remind is not None:
+        changes["approval_remind_after_minutes"] = parse_duration(approval_remind, day)
+    if approval_escalate is not None:
+        changes["approval_escalate_after_minutes"] = parse_duration(approval_escalate, day)
+    remind = changes.get("approval_remind_after_minutes", current.get("approval_remind_after_minutes"))
+    escalate = changes.get("approval_escalate_after_minutes", current.get("approval_escalate_after_minutes"))
+    if remind is not None and escalate is not None and int(escalate) <= int(remind):
+        raise SettingsError("approval escalation must come after the reminder")
     if remind_before is not None:
         changes["remind_before_minutes"] = parse_duration(remind_before, day)
     if escalate_after is not None:

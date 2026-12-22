@@ -30,6 +30,8 @@ def main() -> int:
                     help="due-by time for a priority, e.g. urgent=4h; repeat for each")
     ap.add_argument("--cost-limit", help="job cost that flags a work order, e.g. 1000 or 1000.50")
     ap.add_argument("--approval-limit", help="spend an approver may approve alone; above it a manager decides too")
+    ap.add_argument("--approval-remind", help="remind approvers after a request waits this long, e.g. 1d")
+    ap.add_argument("--approval-escalate", help="tell managers after a request waits this long, e.g. 2d")
     ap.add_argument("--remind-before", help="remind the technician this long before due-by, e.g. 60m")
     ap.add_argument("--escalate-after", help="tell managers this long after due-by, e.g. 4h")
     ap.add_argument("--apply", action="store_true", help="write the changes (default: show them only)")
@@ -50,6 +52,7 @@ def main() -> int:
         try:
             changes = ts.plan(current, tz=args.tz, days=args.days, hours=args.hours, sla=sla,
                               cost_limit=args.cost_limit, approval_limit=args.approval_limit,
+                              approval_remind=args.approval_remind, approval_escalate=args.approval_escalate,
                               remind_before=args.remind_before,
                               escalate_after=args.escalate_after)
         except ts.SettingsError as e:

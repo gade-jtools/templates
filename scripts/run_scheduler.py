@@ -24,6 +24,18 @@ from app.tenancy import Tenant, platform_conn
 from app.keycloak import keycloak_lookup
 
 POSTMARK_URL = "https://api.postmarkapp.com/email"
+# Where people open the screens; the first of APP_ORIGINS, as the sign-in setup uses.
+APP_URL = (os.getenv("APP_ORIGINS", "http://localhost:8010").split(",")[0]).strip().rstrip("/")
+
+
+def link_for(t: Tenant, entity: str | None, entity_id, role: str | None) -> str | None:
+    """The screen where someone with `role` opens this record: a list screen of theirs for its entity.
+    Opening it needs the usual sign-in; nothing is decided by following the link."""
+    if not (entity and entity_id and role):
+        return None
+    form = next((n for n, f in SPEC.forms.items()
+                 if f.get("kind") == "list" and f.get("entity") == entity and f.get("role") == role), None)
+    return f"{APP_URL}/?tenant={t.slug}#/{form}/{entity_id}" if form else None
 MAX_ATTEMPTS = 5
 
 
@@ -63,17 +75,19 @@ def standing_in_today(conn, role: str | None) -> list[str]:
 def send_outbox(conn, t: Tenant, token: str, sender: str) -> int:
     sent = 0
     rows = conn.execute(
-        "SELECT o.id, n.to_user, n.to_role, n.message FROM email_outbox o JOIN notifications n "
+        "SELECT o.id, n.to_user, n.to_role, n.message, n.entity, n.entity_id FROM email_outbox o JOIN notifications n "
         "ON n.id = o.notification_id WHERE o.sent_at IS NULL AND o.attempts < %s "
         "ORDER BY o.id FOR UPDATE OF o SKIP LOCKED LIMIT 50", (MAX_ATTEMPTS,)).fetchall()
     for r in rows:
         try:
             to = recipients(t, r["to_user"], r["to_role"], standing_in_today(conn, r["to_role"]))
+            link = link_for(t, r["entity"], r["entity_id"], r["to_role"])
+            body = r["message"] + (f"\n\nOpen it (you will be asked to sign in): {link}" if link else "")
             if to:
                 resp = httpx.post(POSTMARK_URL, timeout=10, headers={
                     "X-Postmark-Server-Token": token, "Accept": "application/json"},
                     json={"From": sender, "To": ", ".join(to), "Subject": r["message"][:120],
-                          "TextBody": r["message"], "MessageStream": "outbound"})
+                          "TextBody": body, "MessageStream": "outbound"})
                 resp.raise_for_status()
             conn.execute("UPDATE email_outbox SET sent_at = now(), attempts = attempts + 1 WHERE id = %s", (r["id"],))
             sent += 1

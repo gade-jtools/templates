@@ -50,6 +50,13 @@ workflow:
         needs: [decision_note] }
     - { name: resubmit, from: returned, to: submitted, who: requester, needs: [details] }
 
+# Waiting too long for a decision, counted in working time from when the request reached the step:
+# remind the people who decide it, then tell managers. Leaving the step cancels both.
+deadlines:
+  - { entity: approval_request, in: [submitted], remind: approver, after: approval_remind_after_minutes,
+      escalate: manager, then: approval_escalate_after_minutes }
+  - { entity: approval_request, in: [level_2], remind: manager, after: approval_remind_after_minutes }
+
 rules:
   - name: tell_approvers
     when: { status: submitted }

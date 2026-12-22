@@ -13,6 +13,10 @@ Move checks beyond role and state, declared on the move in the spec:
 - unless_open: refused while a linked record of another workflow is in given states
   (a job cannot be completed while its cost approval is pending)
 
+Deadlines (the spec's `deadlines`): a record that reaches a listed state gets a reminder to one
+role after some working time, and optionally an escalation to another later; leaving the state
+cancels them. Approval requests use these.
+
 Due-by clock (records with a due_by field; pilot behaviour, named here rather than in the spec):
 - running in the active states; paused in on_hold (the working time left is kept);
   stopped in completed, closed and rejected
@@ -137,7 +141,9 @@ class Engine:
             return effects
 
         if created and entity in self.spec.workflows:
-            self._status_rules(conn, entity, rid, self.spec.workflows[entity].initial, effects, depth)
+            initial = self.spec.workflows[entity].initial
+            self._status_rules(conn, entity, rid, initial, effects, depth)
+            self._deadlines(conn, entity, rid, initial, cfg, effects)
 
         for rule, when, do in self._rules(entity, "field"):
             trigger = when["field"]
@@ -235,6 +241,7 @@ class Engine:
                     after={"request": new.get("number"), "amount": total, "limit": limit})
         effects.rules.append(f"{rule.get('name', 'rule')}: {new.get('number') or target}")
         self._status_rules(conn, target, new["id"], values["status"], effects, depth + 1)
+        self._deadlines(conn, target, new["id"], values["status"], self.config(conn), effects)
 
     def _status_rules(self, conn, entity: str, rid, status: str, effects: Effects, depth: int) -> None:
         """Rules that fire when a record reaches a state: tell a role, move the linked record."""
@@ -357,6 +364,7 @@ class Engine:
         cfg = self.config(conn)
         if self.timed(entity):
             self._clock(conn, entity, rid, m.src, m.dst, cfg, effects)
+        self._deadlines(conn, entity, rid, m.dst, cfg, effects)
         if values:
             self.after_change(conn, entity, rid, set(values), effects=effects, depth=depth)
         self._status_rules(conn, entity, rid, m.dst, effects, depth)
@@ -389,6 +397,25 @@ class Engine:
             self.schedule(conn, entity, rid, cfg, effects)
         elif dst in STOPPED_STATES:
             self.cancel_timers(conn, entity, rid, effects, "stopped")
+
+    def _deadlines(self, conn, entity: str, rid, state: str, cfg: dict, effects: Effects) -> None:
+        """Replace a record's deadline timers with those for the state it is now in."""
+        conn.execute("UPDATE timers SET cancelled = true WHERE entity = %s AND entity_id = %s "
+                     "AND kind LIKE 'deadline:%%' AND done_at IS NULL AND NOT cancelled", (entity, rid))
+        cal, start, n = self.calendar(cfg), now(), 0
+        for d in self.spec.deadlines:
+            if d["entity"] != entity or state not in d["in"]:
+                continue
+            plan = [("remind", d["remind"], d["after"])]
+            if d.get("escalate"):
+                plan.append(("escalate", d["escalate"], d["then"]))
+            for step, role, setting in plan:
+                at = cal.add(start, int(cfg.get(setting, 480)))
+                conn.execute("INSERT INTO timers (entity, entity_id, kind, due_at) VALUES (%s, %s, %s, %s)",
+                             (entity, rid, f"deadline:{state}:{step}:{role}", at))
+                n += 1
+        if n:
+            effects.timers.append(f"scheduled {n} deadline")
 
     def cancel_timers(self, conn, entity: str, rid, effects: Effects, why: str) -> None:
         n = conn.execute("UPDATE timers SET cancelled = true WHERE entity = %s AND entity_id = %s "
@@ -424,6 +451,17 @@ class Engine:
         for t in timers:
             entity = t["entity"]
             row = self._row(conn, entity, t["entity_id"]) if entity in self.spec.entities else None
+            if t["kind"].startswith("deadline:"):
+                _, state, step, role = t["kind"].split(":", 3)
+                if row is not None and row["status"] == state:
+                    waiting = f"{self._label(row)}" + (f" ({money(row['amount'])})" if row.get("amount") else "")
+                    msg = (f"{waiting} is still waiting for a decision" if step == "remind"
+                           else f"{waiting} has waited too long for a decision")
+                    self.notify(conn, entity, msg, role=role, rid=row["id"])
+                    self._audit(conn, "system", "timer.fired", entity, t["entity_id"], after={"kind": t["kind"]})
+                    fired.append(f"{t['kind']} {row.get('number')}")
+                conn.execute("UPDATE timers SET done_at = now() WHERE id = %s", (t["id"],))
+                continue
             if row is not None and row["status"] not in PAUSED_STATES | STOPPED_STATES:
                 label = self._label(row)
                 due = row["due_by"].isoformat(timespec="minutes") if row.get("due_by") else "?"

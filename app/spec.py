@@ -101,6 +101,9 @@ class Spec:
     events: list[str]
     forms: dict[str, dict] = field(default_factory=dict)
     stand_ins: StandIns | None = None
+    # Waiting too long in a state: [{entity, in: [states], remind: role, after: setting,
+    #                                escalate: role, then: setting}], times in working minutes
+    deadlines: list[dict] = field(default_factory=list)
     source: str = field(repr=False, default="")
 
     @property
@@ -175,6 +178,8 @@ def _combine(raws: list[dict], problems: list[str]) -> dict:
             if out.get("stand_ins"):
                 problems.append("stand_ins is defined in two templates")
             out["stand_ins"] = raw["stand_ins"]
+        out.setdefault("deadlines", [])
+        out["deadlines"] += list(raw.get("deadlines") or [])
         out["rules"] += list(raw.get("rules") or [])
         out["events"] += list(raw.get("events") or [])
         for role, grants in (raw.get("roles") or {}).items():
@@ -274,6 +279,7 @@ def _build(raw: dict, problems: list[str]) -> Spec:
         events=list(raw.get("events") or []),
         forms=dict(raw.get("forms") or {}),
         stand_ins=_build_stand_ins(raw.get("stand_ins"), problems),
+        deadlines=list(raw.get("deadlines") or []),
     )
 
 
@@ -292,6 +298,7 @@ def _build_stand_ins(d, problems: list[str]) -> StandIns | None:
 def _check(spec: Spec, problems: list[str]) -> None:
     _check_fields(spec, problems)
     _check_stand_ins(spec, problems)
+    _check_deadlines(spec, problems)
     _check_workflow(spec, problems)
     _check_roles(spec, problems)
     _check_rules(spec, problems)
@@ -348,6 +355,32 @@ def _check_stand_ins(spec: Spec, problems: list[str]) -> None:
             problems.append(f"stand_ins: '{key}' must be a date field of {s.entity}")
     if s.for_ in fields and not fields[s.for_].self_:
         problems.append(f"stand_ins: '{s.for_}' must be 'self', so nobody names a stand-in for someone else")
+
+
+DEADLINE_KEYS = {"entity", "in", "remind", "after", "escalate", "then"}
+
+
+def _check_deadlines(spec: Spec, problems: list[str]) -> None:
+    for i, d in enumerate(spec.deadlines):
+        label = f"deadline {i + 1}"
+        if not isinstance(d, dict) or set(d) - DEADLINE_KEYS or not {"entity", "in", "remind", "after"} <= set(d):
+            problems.append(f"{label}: takes entity, in, remind, after, and optionally escalate and then")
+            continue
+        wf = spec.workflows.get(d["entity"])
+        if wf is None:
+            problems.append(f"{label}: '{d['entity']}' has no workflow")
+            continue
+        for s in d["in"] or []:
+            if s not in wf.states:
+                problems.append(f"{label}: unknown state '{s}'")
+        for key in ("remind", "escalate"):
+            if key in d and d[key] not in spec.roles:
+                problems.append(f"{label}: {key} names unknown role '{d[key]}'")
+        if ("escalate" in d) != ("then" in d):
+            problems.append(f"{label}: escalate and then go together")
+        for key in ("after", "then"):
+            if key in d and not (isinstance(d[key], str) and d[key].endswith("_minutes")):
+                problems.append(f"{label}: {key} names a tenant setting in working minutes, ending _minutes")
 
 
 def _check_workflow(spec: Spec, problems: list[str]) -> None:

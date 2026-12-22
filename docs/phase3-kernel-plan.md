@@ -1,6 +1,6 @@
 # Phase 3: pull the shared kernel out of the two templates
 
-Status: step 1 done (2026-12-21). Written against commit 8508208 (109 tests).
+Status: steps 1 and 2 done (2026-12-21); 80 mentions left in 7 files. Written against commit 8508208 (109 tests).
 
 ## Goal
 
@@ -35,9 +35,12 @@ Each step keeps every test passing and is its own commit.
    often without the list being lowered. Comments and docstrings don't count. First
    measurement: 102 mentions in 9 files, half of them in `engine.py` and the two
    settings files. Each step below shrinks the list.
-2. **Settings in the spec.** Templates declare their settings (type, default,
-   description). Tenant creation writes the defaults, and the settings script accepts
-   any declared setting. Removes item 7 (about 30 mentions).
+2. **Settings in the spec (done).** Templates declare their settings (`settings:`: type
+   money or duration, optionally one value per choice of a field, a default, what it is
+   for). `apply_spec` adds missing ones at their defaults; the settings script takes
+   `--set NAME=VALUE` for any of them. The spec check now refuses a guard, cost rule or
+   deadline naming an undeclared setting. Removed 22 mentions (102 to 80); the settings
+   files name no template.
 3. **Roles from the specs.** Removes item 6.
 4. **Person records.** `technician` becomes the first person record. Scopes such as
    `own_records` and the "only yourself" rule use whichever entity the spec names.

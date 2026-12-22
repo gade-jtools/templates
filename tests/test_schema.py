@@ -132,6 +132,7 @@ def test_removing_a_choice_still_in_use_is_refused(db):
 
     def drop_urgent(raw):
         raw["entities"]["work_order"]["priority"]["of"].remove("urgent")
+        del raw["settings"]["sla_minutes"]["default"]["urgent"]
     with pytest.raises(schema.SchemaRefused) as e:
         schema.apply(db, with_change(drop_urgent))
     assert any("no longer allow 'urgent'" in p and "ck_work_order_priority" in p for p in e.value.problems)

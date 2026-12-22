@@ -12,6 +12,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+import json
+
 import psycopg
 from psycopg import sql
 from psycopg.types.json import Jsonb
@@ -231,6 +233,20 @@ def plan(conn: psycopg.Connection, spec: Spec) -> list[Step]:
                     "ALTER TABLE {} ADD CONSTRAINT {} FOREIGN KEY ({}) REFERENCES {} (id)").format(
                         sql.Identifier(table), sql.Identifier(name), sql.Identifier(f.name),
                         sql.Identifier(f.to))))
+
+    # Settings the templates declare and the tenant doesn't have yet, at their defaults.
+    # Values a tenant already has are never touched here.
+    from .spec import setting_defaults
+    from .tenant_settings import working_day_minutes
+    config = {(r["key"] if isinstance(r, dict) else r[0]): (r["value"] if isinstance(r, dict) else r[1])
+              for r in conn.execute("SELECT key, value FROM tenant_config").fetchall()}
+    wh = config.get("working_hours") or {}
+    day = working_day_minutes(wh.get("start", "09:00"), wh.get("end", "17:00"))
+    for name, value in setting_defaults(spec, day).items():
+        if name not in config:
+            steps.append(Step(f"add setting {name} = {json.dumps(value)} (default)", sql.SQL(
+                "INSERT INTO tenant_config (key, value) VALUES ({}, {}) ON CONFLICT (key) DO NOTHING").format(
+                    sql.Literal(name), sql.Literal(json.dumps(value)))))
 
     if problems:
         raise SchemaRefused(problems)

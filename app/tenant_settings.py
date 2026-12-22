@@ -1,7 +1,9 @@
 """Read and change a tenant's settings (tenant_config), with every value checked first.
 
-Settings apply to changes made from now on: due-by times already set and timers
-already scheduled keep the values they were computed with.
+The working calendar (`working_hours`) is the kernel's own. Every other setting is
+declared by a template in its spec (`settings:`), with its type and default; this module
+knows only the types. Settings apply to changes made from now on: due-by times already
+set and timers already scheduled keep the values they were computed with.
 """
 import json
 import re
@@ -9,7 +11,6 @@ from decimal import Decimal, InvalidOperation
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
-PRIORITIES = ["urgent", "high", "normal"]
 _DURATION = re.compile(r"^(\d+)\s*([mhd]?)$")
 _HHMM = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
 
@@ -58,14 +59,14 @@ def parse_duration(text: str, day_minutes: int) -> int:
     return n * {"m": 1, "h": 60, "d": day_minutes}[unit]
 
 
-def parse_money(text: str) -> int:
+def parse_money(text: str, what: str = "amount") -> int:
     """'1000' or '1,000.00' -> minor units (100000)."""
     try:
         v = Decimal(text.replace(",", ""))
     except InvalidOperation:
-        raise SettingsError(f"cost limit: '{text}' is not an amount") from None
+        raise SettingsError(f"{what}: '{text}' is not an amount") from None
     if v <= 0 or v != v.quantize(Decimal("0.01")):
-        raise SettingsError("cost limit: must be above 0, with at most 2 decimals")
+        raise SettingsError(f"{what}: must be above 0, with at most 2 decimals")
     return int(v * 100)
 
 
@@ -73,12 +74,23 @@ def read(conn) -> dict:
     return {r["key"]: r["value"] for r in conn.execute("SELECT key, value FROM tenant_config ORDER BY key")}
 
 
-def plan(current: dict, *, tz: str | None = None, days: str | None = None, hours: str | None = None,
-         sla: dict[str, str] | None = None, cost_limit: str | None = None,
-         approval_limit: str | None = None, approval_limits_for: dict[str, str] | None = None,
-         kinds: tuple[str, ...] = (), approval_remind: str | None = None,
-         approval_escalate: str | None = None, remind_before: str | None = None, escalate_after: str | None = None) -> dict:
+def parse_assignments(items: list[str]) -> list[tuple[str, str | None, str]]:
+    """['cost_limit=1000', 'sla_minutes.urgent=4h'] -> [(name, choice or None, value)]."""
+    out = []
+    for item in items:
+        key, sep, value = item.partition("=")
+        if not sep or not key.strip():
+            raise SettingsError(f"'{item}' is not NAME=VALUE or NAME.CHOICE=VALUE")
+        name, _, choice = key.strip().partition(".")
+        out.append((name, choice or None, value.strip()))
+    return out
+
+
+def plan(current: dict, spec, *, tz: str | None = None, days: str | None = None, hours: str | None = None,
+         sets: list[str] = ()) -> dict:
     """Return the settings that would change, checked; raise SettingsError on any bad value."""
+    from .spec import per_choices
+
     wh = dict(current.get("working_hours") or {})
     if tz is not None:
         try:
@@ -97,40 +109,63 @@ def plan(current: dict, *, tz: str | None = None, days: str | None = None, hours
     changes: dict = {}
     if wh != (current.get("working_hours") or {}):
         changes["working_hours"] = wh
-    if sla:
-        unknown = set(sla) - set(PRIORITIES)
-        if unknown:
-            raise SettingsError(f"sla: unknown priority {', '.join(sorted(unknown))} (use {', '.join(PRIORITIES)})")
-        changes["sla_minutes"] = {**(current.get("sla_minutes") or {}),
-                                  **{p: parse_duration(v, day) for p, v in sla.items()}}
-    if cost_limit is not None:
-        changes["cost_limit"] = parse_money(cost_limit)
-    if approval_limit is not None:
-        changes["approval_level1_limit"] = parse_money(approval_limit)
-    if approval_limits_for:
-        unknown = set(approval_limits_for) - set(kinds)
-        if unknown:
-            raise SettingsError(f"approval limit: unknown type {', '.join(sorted(unknown))} (use {', '.join(kinds)})")
-        by_kind = dict(current.get("approval_level1_limit_by_kind") or {})
-        for kind, amount in approval_limits_for.items():
-            if amount.strip().lower() in ("", "default", "none"):
-                by_kind.pop(kind, None)          # back to the general limit
-            else:
-                by_kind[kind] = parse_money(amount)
-        changes["approval_level1_limit_by_kind"] = by_kind
-    if approval_remind is not None:
-        changes["approval_remind_after_minutes"] = parse_duration(approval_remind, day)
-    if approval_escalate is not None:
-        changes["approval_escalate_after_minutes"] = parse_duration(approval_escalate, day)
-    remind = changes.get("approval_remind_after_minutes", current.get("approval_remind_after_minutes"))
-    escalate = changes.get("approval_escalate_after_minutes", current.get("approval_escalate_after_minutes"))
-    if remind is not None and escalate is not None and int(escalate) <= int(remind):
-        raise SettingsError("approval escalation must come after the reminder")
-    if remind_before is not None:
-        changes["remind_before_minutes"] = parse_duration(remind_before, day)
-    if escalate_after is not None:
-        changes["escalate_manager_after_minutes"] = parse_duration(escalate_after, day)
+    for name, choice, value in parse_assignments(list(sets)):
+        s = spec.settings.get(name)
+        if s is None:
+            known = ", ".join(sorted(spec.settings)) or "none"
+            raise SettingsError(f"no setting '{name}' (settings: {known})")
+        parse = (lambda v: parse_money(v, name)) if s.type == "money" else (lambda v: parse_duration(v, day))
+        if s.per is None:
+            if choice is not None:
+                raise SettingsError(f"{name} has one value; set it as {name}=VALUE")
+            changes[name] = parse(value)
+            continue
+        choices = per_choices(spec, s) or []
+        if choice not in choices:
+            raise SettingsError(f"{name}: set one value at a time as {name}.CHOICE=VALUE, "
+                                f"CHOICE one of {', '.join(choices)}")
+        merged = dict(changes.get(name, current.get(name) or {}))
+        if value.lower() in ("", "default", "none"):
+            if not s.partial:
+                raise SettingsError(f"{name}.{choice}: needs a value")
+            merged.pop(choice, None)
+        else:
+            merged[choice] = parse(value)
+        changes[name] = merged
+
+    for name, s in spec.settings.items():
+        if s.after is not None:
+            mine = changes.get(name, current.get(name))
+            first = changes.get(s.after, current.get(s.after))
+            if mine is not None and first is not None and int(mine) <= int(first):
+                raise SettingsError(f"{name} must be longer than {s.after}")
     return {k: v for k, v in changes.items() if current.get(k) != v}
+
+
+def describe(spec, current: dict) -> list[str]:
+    """One line per setting, for showing a tenant's settings."""
+    lines = [f"  working_hours: {json.dumps(current.get('working_hours'))}  (the working calendar)"]
+    for name, s in spec.settings.items():
+        lines.append(f"  {name}: {json.dumps(current.get(name))}  ({s.about}; "
+                     f"{'minor units' if s.type == 'money' else 'working minutes'})")
+    return lines
+
+
+def write_defaults(conn, spec, day_minutes: int | None = None) -> list[str]:
+    """Add each declared setting the tenant doesn't have yet, at its default. Returns their names."""
+    from .spec import setting_defaults
+
+    have = read(conn)
+    if day_minutes is None:
+        wh = have.get("working_hours") or {}
+        day_minutes = working_day_minutes(wh.get("start", "09:00"), wh.get("end", "17:00"))
+    added = []
+    for name, value in setting_defaults(spec, day_minutes).items():
+        if name not in have:
+            conn.execute("INSERT INTO tenant_config (key, value) VALUES (%s, %s) ON CONFLICT (key) DO NOTHING",
+                         (name, json.dumps(value)))
+            added.append(name)
+    return added
 
 
 def write(conn, changes: dict, actor: str = "system") -> None:

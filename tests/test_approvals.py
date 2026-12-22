@@ -213,7 +213,7 @@ def limit_for(kind: str, minor: int):
         yield
     finally:
         with db() as c:
-            c.execute("DELETE FROM tenant_config WHERE key = 'approval_level1_limit_by_kind'")
+            c.execute("UPDATE tenant_config SET value = '{}' WHERE key = 'approval_level1_limit_by_kind'")
 
 
 def test_each_type_can_have_its_own_level1_limit(as_, world):

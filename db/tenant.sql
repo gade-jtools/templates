@@ -31,15 +31,11 @@ CREATE TABLE IF NOT EXISTS tenant_config (
     value  jsonb NOT NULL
 );
 INSERT INTO tenant_config (key, value) VALUES
-    ('sla_minutes', '{"urgent": 240, "high": 480, "normal": 1440}'),
-    ('working_hours', '{"days": [0, 1, 2, 3, 4], "start": "09:00", "end": "17:00", "tz": "UTC"}'),
-    ('cost_limit', '100000'),                       -- minor units: 1,000.00
-    ('approval_level1_limit', '500000'),            -- an approver alone decides up to 5,000.00 (decided)
-    ('approval_remind_after_minutes', '480'),       -- undecided for 1 working day: remind (decided)
-    ('approval_escalate_after_minutes', '960'),     -- undecided for 2 working days: tell managers (decided)
-    ('remind_before_minutes', '60'),                -- working minutes before due-by: remind the technician
-    ('escalate_manager_after_minutes', '240')       -- working minutes after due-by: tell the manager
+    ('working_hours', '{"days": [0, 1, 2, 3, 4], "start": "09:00", "end": "17:00", "tz": "UTC"}')
 ON CONFLICT (key) DO NOTHING;
+-- Every other setting is declared by a template (settings: in its spec) and added at its
+-- default when the spec is applied. Decided values: due-by 4h / 1d / 3d, cost limit 1,000.00, approval level 1
+-- 5,000.00, approval reminder 1 and escalation 2 working days.
 
 -- Timers survive restarts: the scheduler picks up whatever is due.
 CREATE TABLE IF NOT EXISTS timers (

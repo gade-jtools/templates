@@ -16,6 +16,7 @@ Checks:
 from __future__ import annotations
 
 import hashlib
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -91,6 +92,25 @@ class Workflow:
     moves: tuple[Move, ...]
 
 
+SETTING_TYPES = {"money", "duration"}
+SETTING_KEYS = {"type", "about", "default", "per", "after", "partial"}
+KERNEL_SETTINGS = {"working_hours"}   # the kernel's own; templates may not declare these
+
+
+@dataclass(frozen=True)
+class Setting:
+    """A per-tenant setting a template declares. Money is stored in minor units, durations in
+    working minutes. With `per: entity.field` the value is one amount per choice of that field;
+    `partial` allows only some choices (the rest fall back to whatever the template says)."""
+    name: str
+    type: str
+    about: str
+    default: object = None
+    per: str | None = None
+    after: str | None = None      # must be longer than this other duration setting
+    partial: bool = False
+
+
 @dataclass
 class Spec:
     template: str
@@ -105,6 +125,7 @@ class Spec:
     # Waiting too long in a state: [{entity, in: [states], remind: role, after: setting,
     #                                escalate: role, then: setting}], times in working minutes
     deadlines: list[dict] = field(default_factory=list)
+    settings: dict[str, Setting] = field(default_factory=dict)
     source: str = field(repr=False, default="")
 
     @property
@@ -168,10 +189,12 @@ def _combine(raws: list[dict], problems: list[str]) -> dict:
             if key not in raw:
                 problems.append(f"missing top-level '{key}'")
         _default_rule_entity(raw)
-        for key in ("entities", "forms"):
+        for key in ("entities", "forms", "settings"):
+            out.setdefault(key, {})
             for name, value in (raw.get(key) or {}).items():
                 if name in out[key]:
-                    problems.append(f"{key[:-1] if key == 'forms' else 'entity'} '{name}' is defined in two templates")
+                    what = {"forms": "form", "settings": "setting"}.get(key, "entity")
+                    problems.append(f"{what} '{name}' is defined in two templates")
                 out[key][name] = value
         if raw.get("workflow"):
             out["workflows"].append(raw["workflow"])
@@ -282,7 +305,25 @@ def _build(raw: dict, problems: list[str]) -> Spec:
         forms=dict(raw.get("forms") or {}),
         stand_ins=_build_stand_ins(raw.get("stand_ins"), problems),
         deadlines=list(raw.get("deadlines") or []),
+        settings=_build_settings(raw.get("settings"), problems),
     )
+
+
+def _build_settings(d, problems: list[str]) -> dict[str, Setting]:
+    out: dict[str, Setting] = {}
+    if d is None:
+        return out
+    if not isinstance(d, dict):
+        problems.append("settings must be a mapping of name to definition")
+        return out
+    for name, s in d.items():
+        if not isinstance(s, dict) or not {"type", "about"} <= set(s) or set(s) - SETTING_KEYS:
+            problems.append(f"setting '{name}': takes type and about, and optionally "
+                            "default, per, after, partial")
+            continue
+        out[name] = Setting(name, s["type"], str(s["about"]), s.get("default"), s.get("per"),
+                            s.get("after"), bool(s.get("partial", False)))
+    return out
 
 
 def _build_stand_ins(d, problems: list[str]) -> StandIns | None:
@@ -300,6 +341,7 @@ def _build_stand_ins(d, problems: list[str]) -> StandIns | None:
 def _check(spec: Spec, problems: list[str]) -> None:
     _check_fields(spec, problems)
     _check_stand_ins(spec, problems)
+    _check_settings(spec, problems)
     _check_deadlines(spec, problems)
     _check_workflow(spec, problems)
     _check_roles(spec, problems)
@@ -361,6 +403,78 @@ def _check_stand_ins(spec: Spec, problems: list[str]) -> None:
         problems.append(f"stand_ins: '{s.for_}' must be 'self', so nobody names a stand-in for someone else")
 
 
+def per_choices(spec: Spec, s: Setting) -> list[str] | None:
+    """The choices a per-setting has one value for, or None if `per` names no choice field."""
+    entity, _, fname = (s.per or "").partition(".")
+    f = spec.entities.get(entity, {}).get(fname)
+    if f is None or f.type != "choice":
+        return None
+    return [c for c in f.of if c not in f.internal]
+
+
+def _check_settings(spec: Spec, problems: list[str]) -> None:
+    for name, s in spec.settings.items():
+        label = f"setting '{name}'"
+        if not re.fullmatch(r"[a-z][a-z0-9_]*", name) or name in KERNEL_SETTINGS:
+            problems.append(f"{label}: not a usable name (lower case, digits, _; not {', '.join(KERNEL_SETTINGS)})")
+        if s.type not in SETTING_TYPES:
+            problems.append(f"{label}: type must be one of {', '.join(sorted(SETTING_TYPES))}")
+            continue
+        if s.after is not None:
+            other = spec.settings.get(s.after)
+            if other is None or other.type != "duration" or s.type != "duration" or other.per or s.per:
+                problems.append(f"{label}: 'after' needs two plain duration settings")
+        if s.per is not None:
+            choices = per_choices(spec, s)
+            if choices is None:
+                problems.append(f"{label}: per must be entity.field naming a choice field")
+                continue
+            default = s.default if s.default is not None else {}
+            if not isinstance(default, dict) or set(default) - set(choices):
+                problems.append(f"{label}: default must map some of {', '.join(choices)} to values")
+            elif not s.partial and set(default) != set(choices):
+                problems.append(f"{label}: default needs a value for each of {', '.join(choices)} "
+                                "(or partial: true)")
+        elif s.partial:
+            problems.append(f"{label}: partial only goes with per")
+        elif s.default is None:
+            problems.append(f"{label}: needs a default")
+        else:
+            try:
+                parse_setting_value(s, s.default)
+            except ValueError as e:
+                problems.append(f"{label}: default: {e}")
+        for v in (s.default.values() if isinstance(s.default, dict) else []):
+            try:
+                parse_setting_value(s, v)
+            except ValueError as e:
+                problems.append(f"{label}: default: {e}")
+
+
+def parse_setting_value(s: Setting, value, day_minutes: int = 480) -> int:
+    """One value of a setting, as stored: money in minor units, durations in working minutes."""
+    from .tenant_settings import parse_duration, parse_money
+    text = str(value)
+    return parse_money(text, s.name) if s.type == "money" else parse_duration(text, day_minutes)
+
+
+def setting_defaults(spec: Spec, day_minutes: int = 480) -> dict[str, object]:
+    """Stored defaults of every declared setting; a 1d default is one working day."""
+    out: dict[str, object] = {}
+    for name, s in spec.settings.items():
+        if s.per is not None:
+            out[name] = {k: parse_setting_value(s, v, day_minutes) for k, v in (s.default or {}).items()}
+        else:
+            out[name] = parse_setting_value(s, s.default, day_minutes)
+    return out
+
+
+def _uses_setting(spec: Spec, label: str, name, kind: str, problems: list[str]) -> None:
+    s = spec.settings.get(name) if isinstance(name, str) else None
+    if s is None or s.type != kind or s.per is not None:
+        problems.append(f"{label}: '{name}' is not a declared {kind} setting")
+
+
 DEADLINE_KEYS = {"entity", "in", "remind", "after", "escalate", "then"}
 
 
@@ -383,8 +497,8 @@ def _check_deadlines(spec: Spec, problems: list[str]) -> None:
         if ("escalate" in d) != ("then" in d):
             problems.append(f"{label}: escalate and then go together")
         for key in ("after", "then"):
-            if key in d and not (isinstance(d[key], str) and d[key].endswith("_minutes")):
-                problems.append(f"{label}: {key} names a tenant setting in working minutes, ending _minutes")
+            if key in d:
+                _uses_setting(spec, label, d[key], "duration", problems)
 
 
 def _check_workflow(spec: Spec, problems: list[str]) -> None:
@@ -419,6 +533,14 @@ def _check_one_workflow(spec: Spec, wf: Workflow, problems: list[str]) -> None:
                 problems.append(f"move '{m.name}': guard field '{g['field']}' must be money or a number")
             elif "per" in g and (g["per"] not in fields or fields[g["per"]].type != "choice"):
                 problems.append(f"move '{m.name}': guard 'per' must name a choice field of {wf.entity}")
+            else:
+                key = g.get("at_most") or g.get("over")
+                _uses_setting(spec, f"move '{m.name}'", key, "money", problems)
+                if "per" in g:
+                    by = spec.settings.get(f"{key}_by_{g['per']}")
+                    if by is None or by.type != "money" or by.per != f"{wf.entity}.{g['per']}":
+                        problems.append(f"move '{m.name}': guard per {g['per']} needs a money setting "
+                                        f"'{key}_by_{g['per']}' with per: {wf.entity}.{g['per']}")
         if m.unless_open is not None:
             u = m.unless_open
             other = spec.workflows.get(u.get("entity")) if isinstance(u, dict) else None
@@ -522,6 +644,8 @@ def _check_rules(spec: Spec, problems: list[str]) -> None:
                 problems.append(f"{label}: sla_hours() names unknown field '{m.group(1)}'")
         if "cost" in when and set(when["cost"]) != {"over"}:
             problems.append(f"{label}: a cost condition takes only 'over'")
+        elif "cost" in when:
+            _uses_setting(spec, label, when["cost"]["over"], "money", problems)
         if do.get("flag") and fields[target].type != "bool":
             problems.append(f"{label}: flag target '{target}' must be a bool field")
         if do.get("request_approval") is not None:

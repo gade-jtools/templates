@@ -15,7 +15,6 @@ ALLOWED = {
         "technician": 1
     },
     "app/engine.py": {
-        "cost_limit": 1,
         "due_by": 12,
         "escalate_manager_after_minutes": 1,
         "part_used": 2,
@@ -43,22 +42,6 @@ ALLOWED = {
     },
     "app/spec.py": {
         "priority": 1
-    },
-    "app/tenant_settings.py": {
-        "approval_escalate_after_minutes": 3,
-        "approval_level1_limit": 1,
-        "approval_remind_after_minutes": 3,
-        "cost_limit": 4,
-        "escalate_manager_after_minutes": 1,
-        "priority": 1,
-        "remind_before_minutes": 1,
-        "sla_minutes": 2
-    },
-    "scripts/tenant_settings.py": {
-        "approval_request": 1,
-        "cost_limit": 2,
-        "priority": 1,
-        "technician": 1
     },
     "web/app.js": {
         "attachment": 3,

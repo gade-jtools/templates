@@ -24,7 +24,7 @@ GENERIC = {"name", "user", "start", "end", "starts", "ends", "note", "file", "de
 def template_names() -> set[str]:
     from app.main import SPEC
     fields = Counter(n for e in SPEC.entities.values() for n in e)
-    settings = set(re.findall(r"^\s+\('([a-z_0-9]+)',", (ROOT / "db" / "tenant.sql").read_text(), re.M))
+    settings = set(SPEC.settings)
     return (set(SPEC.entities) | {n for n, c in fields.items() if c == 1} | settings) - GENERIC | {"site", "asset"}
 
 

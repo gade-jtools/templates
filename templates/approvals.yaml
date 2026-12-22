@@ -61,6 +61,17 @@ deadlines:
       escalate: manager, then: approval_escalate_after_minutes }
   - { entity: approval_request, in: [level_2], remind: manager, after: approval_remind_after_minutes }
 
+# Per-tenant settings; change them with scripts.tenant_settings <tenant> --set NAME=VALUE.
+settings:
+  approval_level1_limit: { type: money, default: "5000.00",
+                           about: "spend an approver may approve alone; above it a manager decides too" }
+  approval_level1_limit_by_kind: { type: money, per: approval_request.kind, partial: true, default: {},
+                                   about: "a different level-1 limit for some request types" }
+  approval_remind_after_minutes: { type: duration, default: 1d,
+                                   about: "remind the deciders when a request has waited this long" }
+  approval_escalate_after_minutes: { type: duration, default: 2d, after: approval_remind_after_minutes,
+                                     about: "tell managers when a request has waited this long" }
+
 rules:
   - name: tell_approvers
     when: { status: submitted }

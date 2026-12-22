@@ -187,7 +187,7 @@ class Engine:
 
     def _cost_rules(self, conn, entity: str, rid, cfg: dict, effects: Effects, depth: int) -> None:
         for rule, when, do in self._rules(entity, "cost"):
-            limit = int(cfg.get(when["cost"].get("over", "cost_limit"), 0))
+            limit = int(cfg.get(when["cost"]["over"], 0))   # the spec check makes `over` a declared setting
             total = self.cost(conn, entity, rid)
             over = total > limit
             row = self._row(conn, entity, rid)

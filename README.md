@@ -23,14 +23,15 @@ Phase 2, started: `templates/approvals.yaml`, loaded together with Work orders (
   The job cannot be completed while that request is pending; the technician sees why.
   If it is rejected, the job goes on hold with the reason and dispatchers are told; resuming asks again.
 - `approval_level1_limit` is 5,000.00 (decided). Change it per tenant with
-  `scripts.tenant_settings <tenant> --approval-limit <amount> --apply`.
+  `scripts.tenant_settings <tenant> --set approval_level1_limit=<amount> --apply`.
 - Request types: purchase, expense or other (work-order cost requests are raised by Work orders only).
-  A type can have its own level-1 limit, e.g. `--approval-limit-for expense=1000`
-  (`expense=default` goes back to the general limit); types without one use the general limit.
+  A type can have its own level-1 limit, e.g. `--set approval_level1_limit_by_kind.expense=1000`
+  (`...expense=default` goes back to the general limit); types without one use the general limit.
 - Deadlines: a request waiting for a decision reminds the people who decide it after
   `approval_remind_after_minutes` of working time, and tells managers after
   `approval_escalate_after_minutes` (decided: 1 and 2 working days). Change them with
-  `scripts.tenant_settings <tenant> --approval-remind 1d --approval-escalate 2d --apply`.
+  `scripts.tenant_settings <tenant> --set approval_remind_after_minutes=1d
+  --set approval_escalate_after_minutes=2d --apply` (escalation must come after the reminder).
 - Emails end with a link to the record on the recipient's screen (a role's, or for one person,
   such as a technician's due-by reminder, their role's). Opening it needs the usual sign-in;
   following the link decides nothing.
@@ -82,23 +83,31 @@ kept in the tenant's `spec_versions` table and noted in its audit log.
 
 ## Tenant settings
 
-Each tenant database has a `tenant_config` table. Defaults (the pilot's decisions, plus two placeholders):
+Each tenant database has a `tenant_config` table. The working calendar (`working_hours`:
+Mon-Fri 09:00-17:00, UTC until the pilot's time zone is set) belongs to the platform. Every
+other setting is declared by a template, in the `settings:` section of its spec, with its type
+(an amount, or working time), what it is for, and its default. `apply_spec` adds any declared
+setting a tenant does not have yet at its default, and never changes a value the tenant has.
 
-| Key | Default | Meaning |
+| Setting | Template | Default |
 | --- | --- | --- |
-| `sla_minutes` | urgent 240, high 480, normal 1440 | due-by in working minutes (8-hour day) |
-| `working_hours` | Mon-Fri 09:00-17:00, UTC | what counts as working time; set the pilot's time zone |
-| `cost_limit` | 100000 | minor units (1,000.00); jobs over it are flagged |
-| `remind_before_minutes` | 60 | placeholder: remind the technician this long before due-by |
-| `escalate_manager_after_minutes` | 240 | placeholder: tell managers this long after due-by |
+| `sla_minutes` (per priority) | Work orders | urgent 4h, high 1d, normal 3d (decided) |
+| `cost_limit` | Work orders | 1,000.00 (decided) |
+| `remind_before_minutes` | Work orders | 60m (placeholder) |
+| `escalate_manager_after_minutes` | Work orders | 4h (placeholder) |
+| `approval_level1_limit` | Approvals | 5,000.00 (decided) |
+| `approval_level1_limit_by_kind` (some types) | Approvals | none |
+| `approval_remind_after_minutes` | Approvals | 1d (decided) |
+| `approval_escalate_after_minutes` | Approvals | 2d (decided) |
 
 Change them with `scripts.tenant_settings`, which checks every value, shows the change, and writes
-only with `--apply` (one audit entry per change). Durations are working time: `90m`, `4h`, or `1d`.
+only with `--apply` (one audit entry per change). Amounts like `1000` or `1,000.50`; durations are
+working time: `90m`, `4h`, or `1d` (one working day, from the working hours).
 
 ```sh
-.venv/bin/python -m scripts.tenant_settings pilot-it                                     # show
+.venv/bin/python -m scripts.tenant_settings pilot-it                                     # show all, with what each is for
 .venv/bin/python -m scripts.tenant_settings pilot-it --tz Europe/London --hours 08:30-17:00
-.venv/bin/python -m scripts.tenant_settings pilot-it --remind-before 60m --escalate-after 4h --apply
+.venv/bin/python -m scripts.tenant_settings pilot-it --set remind_before_minutes=60m --set sla_minutes.urgent=4h --apply
 ```
 
 New settings apply from then on; due-by times already set are kept.

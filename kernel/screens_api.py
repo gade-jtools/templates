@@ -25,7 +25,7 @@ from .standins import caller_dep
 from .config import settings
 from .permissions import Permissions
 from .reports import run as run_report
-from .spec import Spec, person_user_field
+from .spec import Spec, name_field, person_user_field
 from .storage import s3
 
 MAX_FILE_BYTES = 10 * 1024 * 1024
@@ -86,6 +86,8 @@ def build_screens_router(spec: Spec, reports: dict[str, Callable]) -> APIRouter:
                            for n, f in fields.items()},
                 # A person record (one sign-in, one record): the field holding the sign-in.
                 "person": person_user_field(spec, ename),
+                # The field that says what a record is, in words.
+                "name": name_field(spec, ename),
                 # The field holding the time it must be finished by, if it has a clock.
                 "clock": spec.clocks[ename].field if ename in spec.clocks else None,
                 "can_create": perms.can(caller, "create", ename),

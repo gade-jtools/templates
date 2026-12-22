@@ -104,6 +104,11 @@ function labelOf(entity, row) {
   for (const [k, d] of Object.entries(f)) if (d.type === "text" && row[k]) return row[k];
   return row.id?.slice(0, 8);
 }
+// The label and, where that is only a number, what the record is: "WO-12 · Laptop will not boot".
+function headingOf(entity, row) {
+  const label = labelOf(entity, row), name = row[SPEC.entities[entity].name];
+  return name && name !== label ? `${label} · ${name}` : label;
+}
 async function labels(entity) {
   if (labelCache[entity]) return labelCache[entity];
   labelCache[entity] = {};
@@ -305,12 +310,12 @@ async function screenDetail(form, id) {
   for (const c of form.columns || []) { const f = fieldsOf(entity)[c]; if (f?.type === "ref" && f.to !== "user") await labels(f.to); }
   // The screen's other columns, and any long text, so a decision can be made from this page alone.
   const clock = SPEC.entities[entity].clock;
-  const shown = ["number", "title", "status", clock, "description"];
+  const shown = ["number", SPEC.entities[entity].name, "status", clock, "description"];
   const facts = [...(form.columns || []), ...Object.keys(fieldsOf(entity)).filter(n => fieldsOf(entity)[n].type === "long_text")]
     .filter((c, i, all) => !shown.includes(c) && all.indexOf(c) === i && row[c] != null && row[c] !== "")
     .map(c => h("p", {}, h("b", {}, `${human(c)}: `), show(entity, c, row[c], row)));
   const head = h("div", { class: "card" },
-    h("h2", {}, `${labelOf(entity, row)} · ${row.title || ""}`),
+    h("h2", {}, headingOf(entity, row)),
     h("p", {}, show(entity, "status", row.status), " ", clock && row[clock] ? [`${human(clock)} `, show(entity, clock, row[clock])] : ""),
     row.description ? h("p", {}, row.description) : null,
     facts,
@@ -350,10 +355,10 @@ async function screenSignoff(form) {
   const { items: all } = await api(`/${form.entity}?status=${encodeURIComponent(m.from)}&limit=100`);
   const items = all.filter(r => (r.allowed_moves || []).includes(m.name));
   const waiting = all.filter(r => r.blocked_moves?.[m.name])
-    .map(r => h("li", {}, `${labelOf(form.entity, r)} · ${r.title}: ${r.blocked_moves[m.name]}`));
+    .map(r => h("li", {}, `${headingOf(form.entity, r)}: ${r.blocked_moves[m.name]}`));
   const note = waiting.length ? h("div", { class: "card" }, h("p", {}, "Not ready yet:"), h("ul", {}, waiting)) : null;
   if (!items.length) return [h("p", { class: "quiet" }, texts.none || `Nothing is ready to ${moveName(m).toLowerCase()}.`), note];
-  const sel = h("select", { name: "record", required: true }, items.map(r => h("option", { value: r.id }, `${labelOf(form.entity, r)} · ${r.title}`)));
+  const sel = h("select", { name: "record", required: true }, items.map(r => h("option", { value: r.id }, headingOf(form.entity, r))));
   const canvas = h("canvas", { class: "sign", "aria-label": "Signature pad" });
   const err = h("p", { class: "error", role: "alert" });
   let drawn = false;

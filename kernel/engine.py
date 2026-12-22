@@ -127,13 +127,15 @@ class Engine:
             return str(v)
         return v
 
-    @staticmethod
-    def _label(row: dict) -> str:
-        return f"{row.get('number') or ''} \u201c{row.get('title') or ''}\u201d".strip()
+    def _label(self, entity: str, row: dict) -> str:
+        """A record in a message: its number and, in quotes, what it is."""
+        name = row.get(spec_mod.name_field(self.spec, entity) or "")
+        return " ".join(filter(None, [row.get("number"), f"\u201c{name}\u201d" if name else ""])) \
+            or entity.replace("_", " ")
 
-    def _words(self, row: dict) -> dict[str, str]:
+    def _words(self, entity: str, row: dict) -> dict[str, str]:
         """What a spec's wording may say about a record with a workflow (spec.RECORD_WORDS)."""
-        return {"record": self._label(row), "number": row.get("number") or "", "status": row["status"].replace("_", " ")}
+        return {"record": self._label(entity, row), "number": row.get("number") or "", "status": row["status"].replace("_", " ")}
 
     # -- rules ------------------------------------------------------------
 
@@ -230,7 +232,7 @@ class Engine:
             return
         # Who is asking: the person in the asked_by field, else whoever created the record.
         asked_by = self._person(conn, entity, row, ra["asked_by"]) if ra.get("asked_by") else None
-        words = {"record": self._label(row), "number": row.get("number") or entity,
+        words = {"record": self._label(entity, row), "number": row.get("number") or entity,
                  "total": money(total), "limit": money(limit)}
         values = {
             "title": spec_mod.fill(ra.get("title") or "Over the limit: {record}", words),
@@ -269,13 +271,13 @@ class Engine:
             name = rule.get("name", "rule")
             if do.get("notify_role"):
                 extra = f" for {row['subject_label']}" if row.get("subject_label") else ""
-                self.notify(conn, entity, f"{self._label(row)}{extra} is {status.replace('_', ' ')}",
+                self.notify(conn, entity, f"{self._label(entity, row)}{extra} is {status.replace('_', ' ')}",
                             role=do["notify_role"], rid=rid)
             if do.get("subject_move") and row.get("subject_type") and row.get("subject_id"):
-                self._subject_move(conn, row, do, name, effects, depth)
+                self._subject_move(conn, entity, row, do, name, effects, depth)
             effects.rules.append(name)
 
-    def _subject_move(self, conn, row: dict, do: dict, name: str, effects: Effects, depth: int) -> None:
+    def _subject_move(self, conn, entity: str, row: dict, do: dict, name: str, effects: Effects, depth: int) -> None:
         m = self.spec.moves.get(do["subject_move"])
         subject_entity = row["subject_type"]
         if m is None or m.entity != subject_entity:
@@ -295,7 +297,7 @@ class Engine:
         note = row.get(do.get("note_from")) if do.get("note_from") else None
         text_needs = [n for n in m.needs if n in fields and fields[n].type in ("text", "long_text")]
         if text_needs:
-            text = spec_mod.fill(do.get("note") or "{record} is {status}", self._words(row))
+            text = spec_mod.fill(do.get("note") or "{record} is {status}", self._words(entity, row))
             values[text_needs[0]] = text + (f": {note}" if note else "")
         self._apply_move(conn, "system", m, subject, values, effects, depth + 1)
 
@@ -317,11 +319,11 @@ class Engine:
                 return 409, spec_mod.fill(m.guard.get("says") or default, {"limit": money(limit)})
         if m.unless_open and conn is not None:
             u = m.unless_open
-            pending = conn.execute(sql.SQL("SELECT number, status FROM {} WHERE subject_type = %s AND subject_id = %s "
+            pending = conn.execute(sql.SQL("SELECT * FROM {} WHERE subject_type = %s AND subject_id = %s "
                                            "AND status = ANY(%s) LIMIT 1").format(sql.Identifier(u["entity"])),
                                    (m.entity, str(row["id"]), list(u.get("states") or ()))).fetchone()
             if pending:
-                return 409, spec_mod.fill(u.get("says") or "waiting for {number} ({status})", self._words(pending))
+                return 409, spec_mod.fill(u.get("says") or "waiting for {number} ({status})", self._words(u["entity"], pending))
         return None
 
     def move(self, conn, actor: str, roles: frozenset[str], granted: set[str], entity: str,
@@ -474,7 +476,7 @@ class Engine:
             if t["kind"].startswith("deadline:"):
                 _, state, step, role = t["kind"].split(":", 3)
                 if row is not None and row["status"] == state:
-                    waiting = f"{self._label(row)}" + (f" ({money(row['amount'])})" if row.get("amount") else "")
+                    waiting = f"{self._label(entity, row)}" + (f" ({money(row['amount'])})" if row.get("amount") else "")
                     d = next((d for d in self.spec.deadlines if d["entity"] == entity and state in d["in"]
                               and d.get(step) == role), {})
                     says = d.get(f"{step}_says") or ("is still waiting" if step == "remind" else "has waited too long")
@@ -487,7 +489,7 @@ class Engine:
             timer = next((c for c in clock.timers if c.name == t["kind"]), None) if clock else None
             if row is not None and timer is not None and row["status"] not in clock.idle:
                 due = row[clock.field].isoformat(timespec="minutes") if row[clock.field] else "?"
-                message = f"{self._label(row)} {timer.says.replace('{due}', due)}"
+                message = f"{self._label(entity, row)} {timer.says.replace('{due}', due)}"
                 if timer.person is None:
                     self.notify(conn, entity, message, role=timer.role, rid=row["id"])
                 else:

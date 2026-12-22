@@ -215,3 +215,9 @@ def test_wording_uses_only_words_the_engine_fills_in():
 
 def test_the_app_is_named_after_its_first_template():
     assert both(WORK_ORDERS.read_text()).title == "Work orders"
+
+
+def test_records_are_called_by_title_or_name_or_first_required_text():
+    s = both(WORK_ORDERS.read_text())
+    assert [spec.name_field(s, e) for e in ("work_order", "site", "asset", "time_entry")] \
+        == ["title", "name", "serial", None]

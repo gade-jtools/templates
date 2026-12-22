@@ -812,6 +812,13 @@ def _check_roles(spec: Spec, problems: list[str]) -> None:
                     problems.append(f"role '{role}' {key} names unknown '{item}'")
 
 
+def name_field(spec: Spec, entity: str) -> str | None:
+    """The field that says what a record is, in words: title or name, else its first required text."""
+    fields = spec.entities.get(entity, {})
+    return next((n for n in ("title", "name") if n in fields),
+                next((f.name for f in fields.values() if f.type == "text" and f.required), None))
+
+
 def person_user_field(spec: Spec, entity: str) -> str | None:
     """A person record links one sign-in to one record (e.g. technician.user): the name of
     that unique ref-to-user field, or None if the entity is not a person record."""

@@ -150,3 +150,15 @@ def test_a_changed_default_is_applied(db):
                      "VALUES ('x', %s, 'u', 't', 't') RETURNING priority", (site,)).fetchone()
     assert row["priority"] == "high"
     assert "default for work_order.priority" not in [s.says for s in schema.apply(db, with_change(high_by_default))]
+
+
+def test_an_older_tenant_gains_new_kernel_tables_on_upgrade(db):
+    s = both(WORK_ORDERS)
+    schema.apply(db, s)
+    db.execute("INSERT INTO notifications (to_role, message) VALUES ('manager', 'kept')")
+    db.execute("DROP TABLE notification_reads")           # as a tenant set up before it existed
+    assert "add kernel tables: notification_reads" in [st.says for st in schema.plan(db, s)]
+    schema.apply(db, s)
+    assert db.execute("SELECT count(*) AS n FROM notification_reads").fetchone()["n"] == 0
+    assert db.execute("SELECT message FROM notifications").fetchall() == [{"message": "kept"}]
+    assert not any(st.says.startswith("add kernel tables") for st in schema.plan(db, s))

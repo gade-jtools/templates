@@ -416,19 +416,74 @@ async function screenReport(form) {
   return out;
 }
 
+// ---------- notifications ----------
+const NOTES = "_notifications";
+const $bell = document.getElementById("bell");
+function setBell(unread) {
+  $bell.textContent = unread ? `Notifications (${unread > 99 ? "99+" : unread})` : "Notifications";
+  $bell.className = unread ? "bell new" : "bell";
+  $bell.hidden = false;
+}
+async function readNotes(which) { setBell((await api("/notifications/read", { method: "POST", json: which })).unread); }
+
+// The count again every minute. Not in a hidden or idle tab: asking renews the sign-in, which must
+// still run out when nobody is there. An ended sign-in is left for the person's next click.
+let lastActive = Date.now();
+for (const e of ["pointerdown", "keydown"]) window.addEventListener(e, () => { lastActive = Date.now(); });
+async function checkBell() {
+  if (document.hidden || Date.now() - lastActive > 5 * 60000) return;
+  try { if (await accessToken()) setBell((await api("/notifications?limit=1")).unread); } catch { /* next time */ }
+}
+
+async function screenNotes() {
+  const list = h("ul", { class: "notes" });
+  const older = h("button", { type: "button", onclick: () => more().catch(e => toast(e.message)) }, "Show older");
+  let newest = 0, last = null;
+  function line(n) {
+    const li = h("li", { class: n.read_at ? "" : "unread" },
+      h("div", {}, n.read_at ? n.message : h("strong", {}, n.message),
+        h("time", { datetime: n.at }, `${showAs({ type: "datetime" }, n.at)}${n.read_at ? "" : " · unread"}`)));
+    const read = async () => { if (!n.read_at) await readNotes({ ids: [n.id] }); };
+    li.append(h("div", { class: "actions" },
+      n.screen ? h("button", { type: "button", onclick: async () => {
+        try { await read(); location.hash = `#/${n.screen}/${n.entity_id}`; } catch (e) { toast(e.message); }
+      } }, "Open") : null,
+      n.read_at ? null : h("button", { type: "button", onclick: async () => {
+        try { await read(); li.replaceWith(line({ ...n, read_at: true })); } catch (e) { toast(e.message); }
+      } }, "Mark as read")));
+    return li;
+  }
+  async function more() {
+    const page = await api(`/notifications?unread=false&limit=50${last ? `&before=${last}` : ""}`);
+    setBell(page.unread);
+    if (!newest && page.items.length) newest = page.items[0].id;
+    list.append(...page.items.map(line));
+    if (page.items.length) last = page.items.at(-1).id;
+    older.hidden = !page.more;
+    return page;
+  }
+  const first = await more();
+  if (!first.items.length) return [h("p", { class: "quiet" }, "Nothing here yet.")];
+  const all = first.unread ? h("div", { class: "actions bar-above" }, h("button", { type: "button", onclick: async () => {
+    try { await readNotes({ up_to: newest }); render(); } catch (e) { toast(e.message); }
+  } }, "Mark all as read")) : null;
+  return [all, list, older];
+}
+
 // ---------- shell ----------
 async function render() {
   const [, name, id] = (location.hash || "").split("/");
-  const names = Object.keys(SPEC.forms);
+  const names = Object.keys(SPEC.forms), notes = name === NOTES;
   SPEC.current = names.includes(name) ? name : names[0];
   for (const a of document.querySelectorAll("#nav a")) {
-    if (a.dataset.name === SPEC.current) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
+    if (!notes && a.dataset.name === SPEC.current) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
   }
-  if (!SPEC.current) { $main.replaceChildren(h("p", {}, "You have no screens. Ask an admin for a role.")); return; }
-  const form = SPEC.forms[SPEC.current];
+  if (notes) $bell.setAttribute("aria-current", "page"); else { $bell.removeAttribute("aria-current"); checkBell(); }
+  if (!SPEC.current && !notes) { $main.replaceChildren(h("p", {}, "You have no screens. Ask an admin for a role.")); return; }
+  const form = notes ? { title: "Notifications" } : SPEC.forms[SPEC.current];
   $main.replaceChildren(h("p", { class: "quiet" }, "Loading…"));
   try {
-    const body = id && form.kind === "list" ? await screenDetail(form, id) : await kinds[form.kind](form);
+    const body = notes ? await screenNotes() : id && form.kind === "list" ? await screenDetail(form, id) : await kinds[form.kind](form);
     $main.replaceChildren(h("h1", {}, form.title || human(SPEC.current)), ...body.filter(Boolean));
   } catch (e) {
     if (e.message !== "signing in") $main.replaceChildren(h("h1", {}, form.title), h("p", { class: "error" }, e.message));
@@ -463,6 +518,7 @@ async function start() {
     covering.length ? h("span", { class: "quiet" }, ` · ${covering.join("; ")}`) : null,
     h("button", { type: "button", onclick: logout }, "Sign out")].filter(Boolean));
   window.addEventListener("hashchange", render);
+  setInterval(checkBell, 60000);
   render();
 }
 start();

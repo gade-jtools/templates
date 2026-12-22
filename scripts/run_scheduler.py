@@ -20,6 +20,7 @@ from kernel import spec as spec_mod
 from kernel.config import settings
 from kernel.engine import Engine
 from kernel.main import SPEC
+from kernel.notifications import screen_for
 from kernel.tenancy import Tenant, platform_conn
 from kernel.keycloak import keycloak_lookup
 
@@ -33,8 +34,7 @@ def link_for(t: Tenant, entity: str | None, entity_id, role: str | None) -> str 
     Opening it needs the usual sign-in; nothing is decided by following the link."""
     if not (entity and entity_id and role):
         return None
-    form = next((n for n, f in SPEC.forms.items()
-                 if f.get("kind") == "list" and f.get("entity") == entity and f.get("role") == role), None)
+    form = screen_for(SPEC, entity, role)
     return f"{APP_URL}/?tenant={t.slug}#/{form}/{entity_id}" if form else None
 MAX_ATTEMPTS = 5
 

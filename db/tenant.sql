@@ -58,11 +58,19 @@ CREATE TABLE IF NOT EXISTS notifications (
     entity      text,
     entity_id   uuid,
     message     text NOT NULL,
-    read_at     timestamptz,
+    read_at     timestamptz,            -- unused: see notification_reads
     CHECK (to_user IS NOT NULL OR to_role IS NOT NULL)
 );
 -- For a notification to one person: the role whose screen its email links to (e.g. technician).
 ALTER TABLE notifications ADD COLUMN IF NOT EXISTS link_role text;
+
+-- Who has read which: one notification can go to everyone with a role, and each reads it for themselves.
+CREATE TABLE IF NOT EXISTS notification_reads (
+    notification_id bigint NOT NULL REFERENCES notifications (id) ON DELETE CASCADE,
+    user_id         text NOT NULL,
+    read_at         timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (notification_id, user_id)
+);
 
 -- Emails waiting for the sender (Postmark). Written in the same transaction as the change.
 CREATE TABLE IF NOT EXISTS email_outbox (

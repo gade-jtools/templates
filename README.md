@@ -16,6 +16,9 @@ Done so far:
 6. CSV import (dry run first, all or nothing) and export (`kernel/csv_io.py`).
 7. Reports: declared under `reports` in the spec, computed by the template's own Python
    (`templates/work_orders/reports.py`), read-only and limited to what the caller may read (`kernel/reports.py`).
+8. Notifications in the screens (`kernel/notifications.py`): a list, an unread count and mark as read.
+   Each person's read marks are their own, also for a notification sent to a whole role. Tenants set up
+   earlier get the table for it from `scripts.apply_spec`; run that before starting the new version.
 
 Phase 2, started: `templates/approvals/template.yaml`, loaded together with Work orders (both must be applied together).
 

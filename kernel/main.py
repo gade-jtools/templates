@@ -8,6 +8,7 @@ from fastapi import FastAPI
 from . import reports as reports_mod
 from . import spec as spec_mod
 from .api import build_router
+from .notifications import build_notifications_router
 from .screens_api import build_screens_router
 from .auth import Caller, CallerDep, use_roles
 
@@ -48,22 +49,8 @@ def public_config() -> dict:
     return {"name": SPEC.title, "keycloak_url": settings.keycloak_url, "client_id": settings.client_id}
 
 
-@app.get("/api/notifications")
-def my_notifications(caller: Caller = CallerDep, unread: bool = True) -> dict:
-    """Notifications to the caller, or to any role the caller has."""
-    import psycopg
-    from psycopg.rows import dict_row
-    from .config import settings
-    with psycopg.connect(settings.dsn(caller.tenant.db_name), row_factory=dict_row) as conn:
-        rows = conn.execute(
-            "SELECT id, at, entity, entity_id, message, read_at FROM notifications "
-            "WHERE (to_user = %s OR to_role = ANY(%s)) AND (NOT %s OR read_at IS NULL) ORDER BY id DESC LIMIT 100",
-            (caller.user_id, list(caller.roles), unread)).fetchall()
-    return {"items": [{**r, "at": r["at"].isoformat(), "entity_id": str(r["entity_id"]) if r["entity_id"] else None,
-                       "read_at": r["read_at"].isoformat() if r["read_at"] else None} for r in rows]}
-
-
-# Generated routes come last so "me", "files", "reports" and "_spec" are never read as entity names.
+# Generated routes come last so "me", "notifications", "files", "reports" and "_spec" are never read as entity names.
+app.include_router(build_notifications_router(SPEC))
 app.include_router(build_screens_router(SPEC, REPORTS))
 app.include_router(build_router(SPEC))
 

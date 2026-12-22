@@ -13,6 +13,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import json
+from pathlib import Path
 
 import psycopg
 from psycopg import sql
@@ -21,8 +22,12 @@ from psycopg.types.json import Jsonb
 from .spec import Field, Spec
 
 PLATFORM_TABLES = {
-    "audit_log", "spec_versions", "tenant_config", "timers", "notifications", "email_outbox", "sla_pauses",
+    "audit_log", "spec_versions", "tenant_config", "timers", "notifications", "notification_reads",
+    "email_outbox", "sla_pauses",
 }
+
+# The kernel's own tables; every statement in it can be run again safely.
+TENANT_SQL = Path(__file__).resolve().parent.parent / "db/tenant.sql"
 
 SPEC_VERSIONS_DDL = """
 CREATE TABLE IF NOT EXISTS spec_versions (
@@ -140,6 +145,13 @@ def plan(conn: psycopg.Connection, spec: Spec) -> list[Step]:
     existing = _existing(conn)
     problems: list[str] = []
     steps: list[Step] = []
+
+    # A tenant set up before the kernel gained a table gets it here, on its next upgrade.
+    have_tables = {(r["table_name"] if isinstance(r, dict) else r[0]) for r in conn.execute(
+        "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'").fetchall()}
+    missing = sorted(PLATFORM_TABLES - {"spec_versions"} - have_tables)
+    if missing:
+        steps.append(Step(f"add kernel tables: {', '.join(missing)}", sql.SQL(TENANT_SQL.read_text())))
 
     for table in existing:
         if table not in spec.entities:

@@ -90,3 +90,15 @@ CREATE TABLE IF NOT EXISTS sla_pauses (
     paused_at          timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (entity, entity_id)
 );
+
+-- Lists people set up for themselves (kernel/views.py); shared_with is a role, or null when private.
+CREATE TABLE IF NOT EXISTS saved_views (
+    id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    owner        text NOT NULL,         -- Keycloak user id
+    name         text NOT NULL,
+    shared_with  text,
+    definition   jsonb NOT NULL,
+    created_at   timestamptz NOT NULL DEFAULT now(),
+    updated_at   timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (owner, name)
+);

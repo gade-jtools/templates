@@ -47,7 +47,7 @@ def _empty_records(slug: str) -> None:
     from kernel.tenancy import tenant_by_slug
 
     t = tenant_by_slug(slug)
-    tables = [*SPEC.entities, "timers", "notifications", "notification_reads", "email_outbox", "sla_pauses"]
+    tables = [*SPEC.entities, "timers", "notifications", "notification_reads", "email_outbox", "sla_pauses", "saved_views"]
     with psycopg.connect(settings.dsn(t.db_name)) as conn:
         conn.execute(sql.SQL("TRUNCATE {} CASCADE").format(sql.SQL(", ").join(map(sql.Identifier, tables))))
 

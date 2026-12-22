@@ -84,7 +84,7 @@ async function api(path, opts = {}) {
   if (!token) { await login(); throw new Error("signing in"); }
   const headers = { Authorization: `Bearer ${token}`, ...(opts.json ? { "Content-Type": "application/json" } : {}) };
   const r = await fetch(`/api${path}`, { method: opts.method || "GET", headers, body: opts.json ? JSON.stringify(opts.json) : opts.body });
-  const body = r.headers.get("content-type")?.includes("json") ? await r.json() : null;
+  const body = r.status !== 204 && r.headers.get("content-type")?.includes("json") ? await r.json() : null;
   if (!r.ok) {
     const d = body?.detail;
     const msg = typeof d === "string" ? d : d?.message ? `${d.message}` : `request failed (${r.status})`;
@@ -300,7 +300,7 @@ async function table(def, { onRow } = {}) {
 
 async function screenList(form) {
   const out = await table(form, form.children ? { onRow: row => { location.hash = `#/${SPEC.current}/${row.id}`; } } : {});
-  return out;
+  return [...out, h("p", {}, h("a", { href: `#/${VIEWS}/screen/${SPEC.current}` }, "Filter or chart this list"))];
 }
 
 async function screenDetail(form, id) {
@@ -404,14 +404,15 @@ async function screenSignoff(form) {
 async function screenReport(form) {
   const out = [];
   for (const name of form.reports || []) {
-    const { items, columns } = await api(`/reports/${name}`);
+    const { items, columns, chart } = await api(`/reports/${name}`);
     out.push(h("h2", {}, human(name)));
     if (!items.length) { out.push(h("p", { class: "quiet" }, "Nothing here.")); continue; }
     // Each column has a type, or names the field (entity.field) it is shown like.
     const cols = Object.keys(columns), num = c => ["money", "number"].includes(columns[c]);
     const cell = (c, v) => columns[c].includes(".") ? show(...columns[c].split("."), v) : showAs({ type: columns[c] }, v);
-    out.push(h("table", {}, h("thead", {}, h("tr", {}, cols.map(c => h("th", { class: num(c) ? "num" : "" }, human(c))))),
-      h("tbody", {}, items.map(r => h("tr", {}, cols.map(c => h("td", { class: num(c) ? "num" : "" }, cell(c, r[c]))))))));
+    if (chart) out.push(reportChart(name, chart, columns, items, (c, v) => { const x = cell(c, v); return x instanceof Node ? x.textContent : x; }));
+    out.push(h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, cols.map(c => h("th", { class: num(c) ? "num" : "" }, human(c))))),
+      h("tbody", {}, items.map(r => h("tr", {}, cols.map(c => h("td", { class: num(c) ? "num" : "" }, cell(c, r[c])))))))));
   }
   if (form.list) { out.push(h("h2", {}, form.list.title || human(form.list.entity))); out.push(...await table(form.list)); }
   return out;
@@ -646,11 +647,302 @@ async function screenAudit() {
   return [h("div", { class: "filters" }, labelled("What happened", action), labelled("From", since), labelled("To", until)), err, list, older];
 }
 
+// ---------- charts: one measure, one colour, so no legend; the numbers are also in a table ----------
+const svg = (tag, attrs = {}, ...kids) => {
+  const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [k, v] of Object.entries(attrs)) if (v != null) el.setAttribute(k, v);
+  el.append(...kids.flat().filter(k => k != null));
+  return el;
+};
+const amount = (type, v, short) => {
+  const n = type === "money" ? v / 100 : v;
+  if (short && Math.abs(n) >= 10000) return n.toLocaleString([], { notation: "compact", maximumFractionDigits: 1 });
+  return n.toLocaleString([], type === "money" && !short ? { minimumFractionDigits: 2, maximumFractionDigits: 2 } : { maximumFractionDigits: 2 });
+};
+const measure = document.createElement("canvas").getContext("2d");
+const textWidth = t => { measure.font = "13px system-ui, sans-serif"; return measure.measureText(t).width; };
+function fitted(text, width) {
+  if (textWidth(text) <= width) return text;
+  let t = text;
+  while (t.length > 1 && textWidth(`${t}…`) > width) t = t.slice(0, -1);
+  return `${t.trim()}…`;
+}
+// A bar from the baseline to its value, rounded at the value's end only. `up` is a column.
+function barPath(up, base, end, at, thick) {
+  const r = Math.min(4, Math.abs(end - base), thick / 2), d = Math.sign(end - base) || 1;
+  return up ? `M${at},${base}V${end - d * r}Q${at},${end} ${at + r},${end}H${at + thick - r}Q${at + thick},${end} ${at + thick},${end - d * r}V${base}Z`
+    : `M${base},${at}H${end - d * r}Q${end},${at} ${end},${at + r}V${at + thick - r}Q${end},${at + thick} ${end - d * r},${at + thick}H${base}Z`;
+}
+// Round steps from min to max, at most five, always with zero.
+function ticksFor(min, max, whole) {
+  const span = max - min || 1, raw = span / 4, p = 10 ** Math.floor(Math.log10(raw));
+  let step = [1, 2, 5, 10].map(m => m * p).find(s => s >= raw);
+  if (whole) step = Math.max(1, Math.ceil(step));
+  const out = [];
+  for (let i = Math.floor(min / step); i * step < max + step; i++) out.push(i * step);
+  return out;
+}
+// points: [{label, short?, value}]. over: the points run through time, drawn as a line or columns.
+function drawChart({ title, kind, over, type, points }) {
+  const box = h("div", { class: "chart" }), tip = h("div", { class: "tip", hidden: true });
+  const say = p => `${p.label}: ${amount(type, p.value)}`;
+  const showTip = (p, x, y) => {
+    tip.replaceChildren(h("strong", {}, amount(type, p.value)), h("span", {}, p.label)); tip.hidden = false;
+    tip.style.left = `${Math.max(0, Math.min(x - tip.offsetWidth / 2, box.clientWidth - tip.offsetWidth))}px`;
+    tip.style.top = `${Math.max(0, y - tip.offsetHeight - 10)}px`;
+  };
+  const hideTip = () => { tip.hidden = true; };
+
+  function bars(W) {
+    const row = 30, thick = 18, low = Math.min(0, ...points.map(p => p.value)), high = Math.max(0, ...points.map(p => p.value));
+    const names = Math.min(Math.max(...points.map(p => textWidth(p.label))) + 4, W * 0.4), room = Math.max(...points.map(p => textWidth(amount(type, p.value)))) + 10;
+    const left = names + 8 + (low < 0 ? room : 0), x = v => left + (v - low) / (high - low || 1) * Math.max(W - left - room, 20);
+    return svg("svg", { width: W, height: points.length * row + 4, role: "group", "aria-label": title }, points.map((p, i) => {
+      const y = i * row + (row - thick) / 2, end = x(p.value), g = svg("g", { class: "mark", tabindex: 0, role: "img", "aria-label": say(p) },
+        svg("rect", { x: 0, y: i * row, width: W, height: row, fill: "transparent" }),
+        svg("text", { x: names, y: y + thick / 2, "text-anchor": "end", "dominant-baseline": "central" }, fitted(p.label, names)),
+        p.value ? svg("path", { d: barPath(false, x(0), end, y, thick) }) : null,
+        svg("text", { class: "value", x: end + (p.value < 0 ? -6 : 6), y: y + thick / 2, "text-anchor": p.value < 0 ? "end" : "start", "dominant-baseline": "central" }, amount(type, p.value)));
+      for (const e of ["pointerenter", "focus"]) g.addEventListener(e, () => showTip(p, (x(0) + end) / 2, i * row + 4));
+      for (const e of ["pointerleave", "blur"]) g.addEventListener(e, hideTip);
+      return g;
+    }), svg("line", { class: "axis", x1: x(0), x2: x(0), y1: 0, y2: points.length * row }));
+  }
+
+  function time(W) {
+    const H = 240, top = 22, bottom = 26, values = points.map(p => p.value);
+    const ticks = ticksFor(Math.min(0, ...values) / (type === "money" ? 100 : 1), Math.max(0, ...values) / (type === "money" ? 100 : 1), values.every(Number.isInteger) && type !== "money")
+      .map(t => type === "money" ? t * 100 : t);
+    const lo = ticks[0], hi = ticks.at(-1), left = Math.max(...ticks.map(t => textWidth(amount(type, t, true)))) + 10;
+    const last = points.at(-1), right = kind === "line" ? textWidth(amount(type, last.value)) + 14 : 8;
+    const band = (W - left - right) / points.length, x = i => left + band * (i + 0.5), y = v => top + (hi - v) / (hi - lo) * (H - top - bottom);
+    const every = Math.ceil((Math.max(...points.map(p => textWidth(p.short))) + 16) / band);
+    const hair = svg("line", { class: "hair", y1: top, y2: H - bottom, visibility: "hidden" }), dot = svg("circle", { class: "dot", r: 4.5, visibility: "hidden" });
+    const thick = Math.max(1, Math.min(24, band - 2));
+    const cols = kind === "bar" ? points.map((p, i) => p.value ? svg("path", { d: barPath(true, y(0), y(p.value), x(i) - thick / 2, thick) }) : null) : [];
+    const el = svg("svg", { class: "time", width: W, height: H, tabindex: 0, role: "img", "aria-label": `${title}. ${points.length} points, from ${say(points[0])} to ${say(last)}. Arrow keys read each one.` },
+      ticks.map(t => [svg("line", { class: t === 0 ? "axis" : "grid", x1: left, x2: W - right, y1: y(t), y2: y(t) }),
+        svg("text", { x: left - 8, y: y(t), "text-anchor": "end", "dominant-baseline": "central" }, amount(type, t, true))]).flat(),
+      points.map((p, i) => i % every ? null : svg("text", { x: Math.max(x(i), textWidth(p.short) / 2), y: H - 8, "text-anchor": "middle" }, p.short)), hair, cols,
+      kind === "line" ? [svg("polyline", { class: "line", points: points.map((p, i) => `${x(i)},${y(p.value)}`).join(" ") }),
+        svg("circle", { class: "dot", r: 4.5, cx: x(points.length - 1), cy: y(last.value) }),
+        svg("text", { class: "value", x: x(points.length - 1) + 9, y: y(last.value), "dominant-baseline": "central" }, amount(type, last.value))] : [], dot);
+    let at = points.length - 1;
+    const go = i => {
+      at = Math.max(0, Math.min(points.length - 1, i));
+      for (const [k, v] of [["x1", x(at)], ["x2", x(at)], ["visibility", kind === "line" ? "visible" : "hidden"]]) hair.setAttribute(k, v);
+      for (const [k, v] of [["cx", x(at)], ["cy", y(points[at].value)], ["visibility", kind === "line" ? "visible" : "hidden"]]) dot.setAttribute(k, v);
+      cols.forEach((c, j) => c?.classList.toggle("on", j === at));
+      showTip(points[at], x(at), y(points[at].value));
+    };
+    const leave = () => { hideTip(); hair.setAttribute("visibility", "hidden"); dot.setAttribute("visibility", "hidden"); cols.forEach(c => c?.classList.remove("on")); };
+    el.addEventListener("pointermove", e => go(Math.floor((e.clientX - el.getBoundingClientRect().left - left) / band)));
+    el.addEventListener("pointerleave", leave); el.addEventListener("blur", leave); el.addEventListener("focus", () => go(at));
+    el.addEventListener("keydown", e => { const d = { ArrowLeft: -1, ArrowRight: 1 }[e.key]; if (d) { e.preventDefault(); go(at + d); } });
+    return el;
+  }
+
+  let width = 0;
+  new ResizeObserver(() => {
+    const w = Math.floor(box.clientWidth);
+    if (!w || w === width) return;
+    width = w; hideTip(); box.replaceChildren(over ? time(w) : bars(w), tip);
+  }).observe(box);
+  return h("figure", { class: "card" }, h("figcaption", {}, title), box,
+    h("details", {}, h("summary", {}, "Show the numbers"), h("table", {}, h("tbody", {}, points.map(p => h("tr", {}, h("td", {}, p.label), h("td", { class: "num" }, amount(type, p.value))))))));
+}
+// A day, or the week or month that starts on it.
+function dayLabels(key, each) {
+  const d = new Date(`${key}T00:00`), day = { day: "numeric", month: "short" };
+  if (each === "month") return { label: d.toLocaleDateString([], { month: "long", year: "numeric" }), short: d.toLocaleDateString([], { month: "short", year: "2-digit" }) };
+  const full = d.toLocaleDateString([], { ...day, year: "numeric" });
+  return { label: each === "week" ? `Week from ${full}` : full, short: d.toLocaleDateString([], day) };
+}
+// A report's chart, drawn from its own rows; `text` gives a cell as the table shows it.
+function reportChart(name, { kind, by, value }, columns, items, text) {
+  const over = kind === "line", rows = items.filter(r => r[by] != null).sort((a, b) => over ? String(a[by]).localeCompare(String(b[by])) : 0);
+  const shown = over ? rows : rows.slice(0, 20), type = columns[value].includes(".") ? fieldsOf(columns[value].split(".")[0])[columns[value].split(".")[1]]?.type : columns[value];
+  if (!shown.length) return null;
+  const chart = drawChart({ title: `${human(value)} by ${human(by).toLowerCase()}${shown.length < rows.length ? `, first ${shown.length} of ${rows.length}` : ""}`, kind, over, type,
+    points: shown.map(r => ({ label: text(by, r[by]), short: text(by, r[by]), value: r[value] ?? 0 })) });
+  return chart;
+}
+
+// ---------- views: a list set up by the person, saved or not ----------
+const VIEWS = "_views";
+const viewsOpen = () => Object.keys(SPEC.entities).filter(e => SPEC.entities[e].can_read);
+// The fields a view may use, with status and when a record was made and last changed.
+const viewFields = e => ({ ...(SPEC.workflows[e] ? { status: { type: "choice", of: SPEC.workflows[e] } } : {}), ...fieldsOf(e), created_at: { type: "datetime" }, updated_at: { type: "datetime" } });
+const options = (items, chosen) => items.map(([v, t]) => h("option", { value: v, selected: v === (chosen ?? "") }, t));
+
+// What a list screen shows, as a definition to start from.
+function fromScreen({ entity, columns, filter = {} }) {
+  const fields = viewFields(entity), filters = Object.entries(filter).map(([field, v]) => {
+    const f = fields[field] || {};
+    if (field === "status") return { field, in: String(v).split(",") };
+    if (f.type === "bool") return { field, is: String(v) === "true" };
+    if (["number", "money"].includes(f.type)) return { field, min: Number(v), max: Number(v) };
+    if (["text", "long_text", "auto"].includes(f.type)) return { field, contains: String(v) };
+    return f.type === "date" ? { field, from: v, to: v } : { field, in: [String(v)] };
+  });
+  return { entity, columns: columns.filter(c => fields[c]), filters };
+}
+
+// The inputs for one condition: what they show now, and how to read them back.
+async function condition(f, c = {}) {
+  const num = (v, name) => h("input", { type: "number", step: "any", "aria-label": name, placeholder: name, value: v == null ? "" : f.type === "money" ? v / 100 : v });
+  const back = el => el.value === "" ? undefined : f.type === "money" ? Math.round(Number(el.value) * 100) : Number(el.value);
+  if (f.type === "bool") { const el = h("select", { "aria-label": "Is" }, options([["true", "Yes"], ["false", "No"]], String(c.is ?? true))); return { els: [el], read: () => ({ is: el.value === "true" }) }; }
+  if (["number", "money"].includes(f.type)) { const lo = num(c.min, "At least"), hi = num(c.max, "At most"); return { els: [lo, hi], read: () => ({ min: back(lo), max: back(hi) }) }; }
+  if (["date", "datetime"].includes(f.type)) {
+    const how = h("select", { "aria-label": "When" }, options([["last_days", "In the last … days"], ["next_days", "In the next … days"], ["past", "Already past"], ["between", "Between two days"]],
+      c.next_days ? "next_days" : c.past ? "past" : c.from || c.to ? "between" : "last_days"));
+    const days = h("input", { type: "number", min: 1, max: 3660, required: true, "aria-label": "Days, counting today", value: c.last_days || c.next_days || 30 });
+    const from = h("input", { type: "date", "aria-label": "From", value: c.from || "" }), to = h("input", { type: "date", "aria-label": "To", value: c.to || "" });
+    const fit = () => { const counted = how.value.endsWith("_days"); days.hidden = days.disabled = !counted; from.hidden = to.hidden = how.value !== "between"; };
+    how.addEventListener("change", fit); fit();
+    return { els: [how, days, from, to], read: () => how.value === "past" ? { past: true } : how.value === "between" ? { from: from.value || undefined, to: to.value || undefined } : { [how.value]: Number(days.value) } };
+  }
+  if (f.type === "ref" && f.to === "user") {
+    const who = h("select", { "aria-label": "Who" }, options([["me", "Me (whoever is looking)"], ["name", "Someone named…"]], c.contains ? "name" : "me"));
+    const name = h("input", { type: "text", maxlength: 200, required: true, "aria-label": "Name", value: c.contains || "" });
+    const fit = () => { name.hidden = name.disabled = who.value === "me"; }; who.addEventListener("change", fit); fit();
+    return { els: [who, name], read: () => who.value === "me" ? { me: true } : { contains: name.value } };
+  }
+  if (f.type === "ref" || f.type === "choice") {
+    const has = c.in || [], known = f.type === "ref" ? Object.entries(await labels(f.to)) : [...f.of, ...(f.internal || [])].map(o => [o, human(o)]);
+    const all = [...known, ...has.filter(v => !known.some(([k]) => k === v)).map(v => [v, v.slice(0, 8)])];
+    const boxes = all.map(([v, t]) => h("label", { class: "check" }, h("input", { type: "checkbox", value: v, checked: has.includes(v) }), t));
+    const el = h("div", { class: "picks", role: "group", "aria-label": "Any of" }, boxes);
+    return { els: [el], read: () => ({ in: [...el.querySelectorAll(":checked")].map(b => b.value) }) };
+  }
+  const el = h("input", { type: "text", maxlength: 200, required: true, "aria-label": "Contains", placeholder: "Contains…", value: c.contains || "" });
+  return { els: [el], read: () => ({ contains: el.value }) };
+}
+
+// The form for a definition; read() gives it back as the server takes it.
+async function viewForm(d) {
+  const fields = viewFields(d.entity), names = Object.keys(fields), of = types => names.filter(n => types.includes(fields[n].type));
+  const named = list => list.map(n => [n, human(n)]);
+  // Columns keep the order they came in; new ones follow.
+  const cols = [...d.columns, ...names.filter(n => !d.columns.includes(n))].map(n => h("label", { class: "check" }, h("input", { type: "checkbox", value: n, checked: d.columns.includes(n) }), human(n)));
+  const colSet = h("fieldset", {}, h("legend", {}, "Columns"), cols);
+
+  const rows = h("div", { class: "conditions" }), live = new Map();
+  async function addRow(c) {
+    const { els, read } = await condition(fields[c.field], c);
+    const row = h("div", { class: "condition", role: "group", "aria-label": human(c.field) }, h("b", {}, human(c.field)), els, h("button", { type: "button", "aria-label": `Remove the ${human(c.field).toLowerCase()} filter`, onclick: () => { live.delete(row); row.remove(); } }, "Remove"));
+    live.set(row, () => ({ field: c.field, ...read() })); rows.append(row);
+  }
+  for (const c of d.filters || []) if (fields[c.field]) await addRow(c);
+  const adder = h("select", { "aria-label": "Add a filter" }, options([["", "Add a filter…"], ...named(names.filter(n => !["list", "file"].includes(fields[n].type)))]));
+  adder.addEventListener("change", async () => { const field = adder.value; adder.value = ""; if (field) await addRow({ field }).catch(e => toast(e.message)); });
+
+  const sort = h("select", {}, options([["", "Newest first"], ...named(names.filter(n => !["ref", "list", "file"].includes(fields[n].type)))], d.sort?.field));
+  const way = h("select", { "aria-label": "Order" }, options([["", "Lowest or earliest first"], ["desc", "Highest or latest first"]], d.sort?.desc ? "desc" : ""));
+
+  const times = of(["date", "datetime"]), sums = of(["number", "money"]), c = d.chart;
+  const kind = h("select", {}, options([["", "None"], ["bar", "Bars"], ["line", "Line over time"]], c?.kind));
+  const by = h("select", {}), each = h("select", {}, options([["day", "Day"], ["week", "Week"], ["month", "Month"]], c?.each || "month"));
+  const sum = h("select", {}, options([["", "Number of records"], ...sums.map(n => [n, `Total ${human(n).toLowerCase()}`])], c?.sum));
+  const parts = [["By", by], ["Each", each], ["Show", sum]].map(([t, el]) => labelled(t, el));
+  function fit() {
+    const can = named(kind.value === "line" ? times : [...of(["choice", "bool", "ref"]), ...times]), was = by.value || c?.by;
+    by.replaceChildren(...options(can, can.some(([n]) => n === was) ? was : can[0]?.[0]));
+    parts.forEach(p => { p.hidden = !kind.value; }); parts[1].hidden = !kind.value || !times.includes(by.value);
+    way.hidden = !sort.value;
+  }
+  for (const el of [kind, by, sort]) el.addEventListener("change", fit); fit();
+
+  return { els: [colSet, h("fieldset", { class: "stack" }, h("legend", {}, "Filters"), rows, adder),
+    h("div", { class: "filters" }, labelled("Sort by", h("span", { class: "pair" }, sort, way)), labelled("Chart", kind), parts)],
+    read: () => {
+      const columns = [...colSet.querySelectorAll(":checked")].map(b => b.value), filters = [...live.values()].map(r => r());
+      if (!columns.length) throw new Error("Choose at least one column.");
+      for (const f of filters) if (!Object.entries(f).some(([k, v]) => k !== "field" && v !== undefined && !(Array.isArray(v) && !v.length))) throw new Error(`Fill in the ${human(f.field).toLowerCase()} filter, or remove it.`);
+      return { entity: d.entity, columns, filters, ...(sort.value ? { sort: { field: sort.value, desc: !!way.value } } : {}),
+        ...(kind.value ? { chart: { kind: kind.value, by: by.value, ...(times.includes(by.value) ? { each: each.value } : {}), ...(sum.value ? { sum: sum.value } : {}) } } : {}) };
+    } };
+}
+
+function viewChart(entity, c) {
+  const fields = viewFields(entity), by = fields[c.by], over = !!c.each;
+  const name = p => p.key === "hidden" ? "Not visible to you" : p.key == null ? "None" : p.label || (by.type === "ref" ? "Unknown" : showAs(by, p.key));
+  const points = c.points.map(p => ({ ...(over ? dayLabels(p.key, c.each) : { label: name(p) }), value: p.value }));
+  const notes = [c.others && `${c.others.count} more, together ${amount(c.type, c.others.value)}, are not drawn.`,
+    c.left_out && `${c.left_out} ${c.left_out === 1 ? "record has" : "records have"} no ${human(c.by).toLowerCase()} and ${c.left_out === 1 ? "is" : "are"} left out.`].filter(Boolean);
+  const title = `${c.sum ? `Total ${human(c.sum).toLowerCase()}` : human(entity) + " records"} by ${over ? `${c.each}, ${human(c.by).toLowerCase()}` : human(c.by).toLowerCase()}`;
+  return [points.length ? drawChart({ title, kind: c.kind, over, type: c.type, points }) : null, notes.map(n => h("p", { class: "quiet" }, n))].flat();
+}
+
+// The answer to a definition: its chart, then its records.
+async function viewResult(d) {
+  const PAGE = 50, first = await api("/_views/run", { method: "POST", json: { definition: d, limit: PAGE } });
+  if (!first.total) return [h("p", { class: "quiet" }, "Nothing here.")];
+  const fields = viewFields(d.entity), num = c => ["money", "number"].includes(fields[c].type), body = h("tbody"), count = h("p", { class: "quiet", role: "status" });
+  let shown = 0;
+  function add({ items, names, total }) {
+    body.append(...items.map(row => h("tr", {}, d.columns.map(c => h("td", { class: num(c) ? "num" : "" },
+      row[c] != null && fields[c].type === "ref" ? names[c]?.[row[c]] || "—" : show(d.entity, c, row[c], row))),
+      h("td", {}, h("a", { href: recordLink(d.entity, row.id) }, "Open")))));
+    shown += items.length; count.textContent = `${shown} of ${total} shown`; more.hidden = shown >= total || !items.length;
+  }
+  const more = h("button", { type: "button", onclick: async () => {
+    more.disabled = true;
+    try { add(await api("/_views/run", { method: "POST", json: { definition: d, limit: PAGE, offset: shown } })); } catch (e) { toast(e.message); } finally { more.disabled = false; }
+  } }, "Show more");
+  add(first);
+  return [first.chart ? viewChart(d.entity, first.chart) : null, h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, d.columns.map(c => h("th", { class: num(c) ? "num" : "" }, human(c))), h("th", {}, ""))), body)), count, more].flat().filter(Boolean);
+}
+
+async function screenViews(which, from) {
+  const { items, share_with } = await api("/_views");
+  if (!which) {
+    const kind = h("select", {}, viewsOpen().map(e => h("option", { value: e }, human(e))));
+    const list = (title, vs) => vs.length ? [h("h2", {}, title), h("ul", { class: "notes hits" }, vs.map(v => h("li", {}, h("div", {}, h("a", { href: `#/${VIEWS}/${v.id}` }, v.name),
+      h("div", { class: "quiet" }, [human(v.definition.entity), v.mine ? v.shared_with && `shared with ${human(v.shared_with).toLowerCase()}` : `from ${v.owner || "someone"}`].filter(Boolean).join(" · "))))))] : [];
+    return [...list("Yours", items.filter(v => v.mine)), ...list("Shared with you", items.filter(v => !v.mine)),
+      items.length ? null : h("p", { class: "quiet" }, "A view is a list you set up yourself: which records, which columns, and a chart if you like."),
+      h("div", { class: "filters card" }, labelled("New view of", kind), h("button", { type: "button", class: "primary", onclick: () => { location.hash = `#/${VIEWS}/new/${kind.value}`; } }, "Start"))];
+  }
+  const v = items.find(x => x.id === which);
+  let d = v?.definition;
+  if (which === "screen" && SPEC.forms[from]?.entity) d = fromScreen(SPEC.forms[from]);
+  // The first few fields, its number or name first.
+  if (which === "new" && SPEC.entities[from]?.can_read) d = { entity: from, filters: [], columns: [...Object.keys(fieldsOf(from)).slice(0, 2), ...Object.keys(viewFields(from))].filter((n, i, all) => all.indexOf(n) === i).filter(n => !["long_text", "file", "list"].includes(fieldsOf(from)[n]?.type) && !["subject_type", "subject_id", "updated_at"].includes(n)).slice(0, 6) };
+  if (!d || !SPEC.entities[d.entity]?.can_read) throw new Error("There is no such view, or you may not see it.");
+
+  // A saved view made before the template changed may no longer fit: its form still opens, without what is gone.
+  const has = viewFields(d.entity), kept = d.columns.filter(c => has[c]);
+  const form = await viewForm({ ...d, columns: kept }), result = h("div"), err = errorLine(), saveErr = errorLine();
+  const run = async def => { result.classList.add("busy"); try { result.replaceChildren(...await viewResult(def)); } finally { result.classList.remove("busy"); } };
+  const f = onSubmit(h("form", { class: "view" }, form.els, err, h("div", { class: "actions" }, h("button", { class: "primary", type: "submit" }, "Show"))), err, () => run(form.read()));
+
+  const name = h("input", { type: "text", required: true, maxlength: 80, value: v?.mine ? v.name : "" });
+  const roles = share_with[d.entity] || [], role = v?.mine && v.shared_with && !roles.includes(v.shared_with) ? [v.shared_with] : [];
+  const share = h("select", {}, options([["", "Nobody: only you"], ...[...roles, ...role].map(r => [r, `Everyone with the role ${human(r).toLowerCase()}`])], v?.mine ? v.shared_with : ""));
+  const store = async fresh => {
+    if (!f.reportValidity()) return;
+    const json = { name: name.value, shared_with: share.value || null, definition: form.read() };
+    const saved = await api(fresh ? "/_views" : `/_views/${v.id}`, { method: fresh ? "POST" : "PUT", json });
+    toast(`${saved.name} saved`);
+    if (location.hash === `#/${VIEWS}/${saved.id}`) render(); else location.hash = `#/${VIEWS}/${saved.id}`;
+  };
+  const copy = v?.mine ? h("button", { type: "button", onclick: async () => { saveErr.textContent = ""; try { if (keep.reportValidity()) await store(true); } catch (e) { saveErr.textContent = e.message; } } }, "Save as another") : null;
+  const keep = onSubmit(h("form", { class: "filters" }, labelled("Name", name), roles.length || role.length ? labelled("Share with", share) : null,
+    h("div", { class: "actions" }, h("button", { type: "submit" }, v?.mine ? "Save changes" : "Save"), copy), saveErr), saveErr, () => store(!v?.mine));
+  const drop = v?.can_delete ? twice("Delete view", v.shared_with ? "Delete it for everyone?" : "Delete it?", async () => { await api(`/_views/${v.id}`, { method: "DELETE" }); toast(`${v.name} deleted`); location.hash = `#/${VIEWS}`; }) : null;
+  try { await run(d); } catch (e) { result.replaceChildren(h("p", { class: "error" }, e.message)); }
+  return [h("p", {}, h("a", { href: which === "screen" ? `#/${from}` : `#/${VIEWS}` }, "← Back")),
+    h("h2", {}, v ? v.name : `New view: ${human(d.entity).toLowerCase()}`), v && !v.mine ? h("p", { class: "quiet" }, `Shared by ${v.owner || "someone"}. Save it to keep your own copy.`) : null,
+    h("details", { class: "card", open: !v }, h("summary", {}, v ? "Change this view" : "Set it up"), f, keep, drop), result];
+}
+
 // ---------- shell ----------
 async function render() {
   const [, name, id, rid] = (location.hash || "").split("/");
   const names = Object.keys(SPEC.forms), notes = name === NOTES;
-  const special = { [NOTES]: () => screenNotes(), [FIND]: () => screenFind(decodeURIComponent(id || "")), [RECORD]: () => screenRecord(id, rid) }[name]
+  const special = { [NOTES]: () => screenNotes(), [FIND]: () => screenFind(decodeURIComponent(id || "")), [RECORD]: () => screenRecord(id, rid), [VIEWS]: () => screenViews(id, rid) }[name]
     || (SPEC.admin && Object.hasOwn(ADMIN_PAGES, name || "") ? ADMIN_PAGES[name][1] : null);
   SPEC.current = names.includes(name) ? name : names[0];
   for (const a of document.querySelectorAll("#nav a")) {
@@ -658,7 +950,7 @@ async function render() {
   }
   if (notes) $bell.setAttribute("aria-current", "page"); else { $bell.removeAttribute("aria-current"); checkBell(); }
   if (!SPEC.current && !special) { $main.replaceChildren(h("p", {}, "You have no screens. Ask an admin for a role.")); return; }
-  const form = special ? { title: { [NOTES]: "Notifications", [FIND]: "Search", [RECORD]: human(id || "Record") }[name] || ADMIN_PAGES[name][0] } : SPEC.forms[SPEC.current];
+  const form = special ? { title: { [NOTES]: "Notifications", [FIND]: "Search", [RECORD]: human(id || "Record"), [VIEWS]: "Views" }[name] || ADMIN_PAGES[name][0] } : SPEC.forms[SPEC.current];
   $main.replaceChildren(h("p", { class: "quiet" }, "Loading…"));
   try {
     const body = special ? await special() : id && form.kind === "list" ? await screenDetail(form, id) : await kinds[form.kind](form);
@@ -691,6 +983,7 @@ async function start() {
     SPEC.user_id = (await api("/me")).user_id;
   } catch (e) { if (e.message !== "signing in") $main.replaceChildren(h("p", { class: "error" }, e.message)); return; }
   document.getElementById("nav").replaceChildren(...Object.entries(SPEC.forms).map(([n, f]) => h("a", { href: `#/${n}`, "data-name": n }, f.title || human(n))),
+    ...(viewsOpen().length ? [h("a", { href: `#/${VIEWS}`, "data-name": VIEWS }, "Views")] : []),
     ...(SPEC.admin ? Object.entries(ADMIN_PAGES).map(([n, [title]]) => h("a", { href: `#/${n}`, "data-name": n }, title)) : []));
   // Someone who is only an admin starts on their own pages.
   if (SPEC.admin && !Object.keys(SPEC.forms).length && !location.hash) history.replaceState(null, "", "#/_people");

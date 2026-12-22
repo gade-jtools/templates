@@ -11,6 +11,7 @@ from .api import build_router
 from .notifications import build_notifications_router
 from .screens_api import build_screens_router, forget_name, names
 from .search import build_search_router
+from .views import build_views_router
 from .auth import ADMIN, Caller, CallerDep, use_roles
 
 # The deployment's templates: comma-separated spec files, combined and checked as one; the first
@@ -53,6 +54,7 @@ def public_config() -> dict:
 app.include_router(build_admin_router(SPEC, ROLES, names, forget_name))
 app.include_router(build_notifications_router(SPEC))
 app.include_router(build_search_router(SPEC, names))
+app.include_router(build_views_router(SPEC, names))
 app.include_router(build_screens_router(SPEC, REPORTS))
 app.include_router(build_router(SPEC))
 

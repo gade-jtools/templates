@@ -30,7 +30,7 @@ BUILTIN_REFS = {"user"}  # Keycloak user id; not a table
 SYSTEM_FIELDS = {"id", "created_at", "created_by", "updated_at", "updated_by", "version", "status"}
 READ_SCOPES = {"all"}
 MINE = "mine."   # read scope mine.<field>: records whose <field> is the caller (see person_user_field)
-ROLE_KEYS = {"read", "create", "update", "move"}
+ROLE_KEYS = {"read", "create", "update", "move", "share"}   # share: roles to share saved views with
 NAME = r"^[a-z][a-z0-9_]{0,40}$"
 # What a rule may set a field to: now plus a duration setting's value for that field's choice.
 TIME_FROM_NOW = re.compile(r"^now \+ (\w+)\((\w+)\)$")
@@ -184,6 +184,8 @@ class Spec:
     # Reports the templates ship as code (kernel/reports.py): {name: {column: a type in REPORT_TYPES,
     # or entity.field to show it like that field}}
     reports: dict[str, dict[str, str]] = field(default_factory=dict)
+    # How a report is drawn above its table: {name: {kind: bar or line, by: column, value: column}}
+    charts: dict[str, dict[str, str]] = field(default_factory=dict)
     title: str = ""                    # what the screens call the app: the first loaded template's title
     source: str = field(repr=False, default="")
 
@@ -378,6 +380,7 @@ def _build(raw: dict, problems: list[str]) -> Spec:
         rollups=dict(raw.get("rollups") or {}),
         clocks=_build_clocks(raw.get("clocks") or [], problems),
         reports=_build_reports(raw.get("reports"), problems),
+        charts={n: r["chart"] for n, r in (raw.get("reports") or {}).items() if isinstance(r, dict) and r.get("chart")},
         title=str(raw.get("title") or raw.get("template", "")),
     )
 
@@ -385,9 +388,9 @@ def _build(raw: dict, problems: list[str]) -> Spec:
 def _build_reports(d, problems: list[str]) -> dict[str, dict[str, str]]:
     out: dict[str, dict[str, str]] = {}
     for name, r in (d or {}).items():
-        if not re.match(NAME, str(name)) or not isinstance(r, dict) or set(r) != {"columns"} \
+        if not re.match(NAME, str(name)) or not isinstance(r, dict) or set(r) - {"chart"} != {"columns"} \
                 or not isinstance(r["columns"], dict) or not r["columns"]:
-            problems.append(f"report '{name}': takes columns, a mapping of name to type")
+            problems.append(f"report '{name}': takes columns, a mapping of name to type, and optionally chart")
             continue
         out[name] = {str(c): str(t) for c, t in r["columns"].items()}
     return out
@@ -808,6 +811,8 @@ def _check_roles(spec: Spec, problems: list[str]) -> None:
                         continue
                 elif key == "read":
                     ok = item in spec.entities or item in READ_SCOPES
+                elif key == "share":
+                    ok = item in spec.roles
                 else:
                     ok = item in spec.entities
                 if not ok:
@@ -957,6 +962,25 @@ def _check_reports(spec: Spec, problems: list[str]) -> None:
             if like not in REPORT_TYPES and fname not in known:
                 problems.append(f"report '{name}', column '{c}': '{like}' is neither a type "
                                 f"({', '.join(sorted(REPORT_TYPES))}) nor a field")
+    for name, c in spec.charts.items():
+        columns = spec.reports.get(name, {})
+        if not isinstance(c, dict) or set(c) != {"kind", "by", "value"} or c["kind"] not in ("bar", "line"):
+            problems.append(f"report '{name}': chart takes kind (bar or line), by and value")
+            continue
+        types = {k: _shown_type(spec, columns.get(str(c[k]))) for k in ("by", "value")}
+        if types["by"] is None or types["value"] not in ("number", "money"):
+            problems.append(f"report '{name}': chart goes by one of its columns, and its value is a number or money column")
+        elif c["kind"] == "line" and types["by"] not in ("date", "datetime"):
+            problems.append(f"report '{name}': a line chart goes by a date or time")
+
+
+def _shown_type(spec: Spec, like: str | None) -> str | None:
+    """The type of a report column, which may be given as entity.field."""
+    entity, _, fname = (like or "").partition(".")
+    if not fname:
+        return like
+    f = spec.entities.get(entity, {}).get(fname)
+    return f.type if f else "choice" if fname == "status" else None
 
 
 def _check_signature(spec: Spec, label: str, form: dict, problems: list[str]) -> None:

@@ -86,6 +86,7 @@ def build_screens_router(spec: Spec, reports: dict[str, Callable]) -> APIRouter:
             entities[ename] = {
                 "fields": {n: {"type": f.type, "required": f.required, "computed": f.computed,
                                "of": [c for c in f.of if c not in f.internal],
+                               "internal": list(f.internal),      # choices only the system sets
                                "to": f.to, "default": f.default, "unique": f.unique}
                            for n, f in fields.items()},
                 # A person record (one sign-in, one record): the field holding the sign-in.
@@ -169,7 +170,7 @@ def build_screens_router(spec: Spec, reports: dict[str, Callable]) -> APIRouter:
         if name not in allowed:
             raise HTTPException(404, "no such report for you")
         rows = run_report(spec, perms, caller, name, reports[name])
-        return {"report": name, "columns": spec.reports[name],
+        return {"report": name, "columns": spec.reports[name], "chart": spec.charts.get(name),
                 "items": [{k: (str(v) if isinstance(v, uuid.UUID) else v.isoformat() if hasattr(v, "isoformat") else v)
                            for k, v in r.items()} for r in rows]}
 

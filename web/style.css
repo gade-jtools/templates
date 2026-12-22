@@ -21,6 +21,37 @@ details.card > :not(summary) { margin-top: 12px; }
 .filters { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 12px; }
 .scroll { overflow-x: auto; }
 .secret { font-size: 16px; padding: 4px 8px; background: #eef1f4; border-radius: 4px; user-select: all; }
+[hidden] { display: none !important; }
+figure { margin: 0 0 16px; }
+figcaption { font-size: 14px; font-weight: 600; margin-bottom: 12px; }
+.chart { position: relative; }
+.chart svg { display: block; overflow: visible; }
+.chart text { font-size: 13px; fill: var(--quiet); font-variant-numeric: tabular-nums; }
+.chart text.value { fill: var(--ink); }
+.chart path { fill: var(--accent); }
+.chart .mark:hover path, .chart .mark:focus path, .chart path.on { fill: #174a96; }
+.chart .mark:focus { outline: none; }
+.chart .mark:focus-visible { outline: 2px solid var(--accent); }
+.chart .line { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.chart .dot { fill: var(--accent); stroke: var(--card); stroke-width: 2; }
+.chart .grid { stroke: #eef1f4; }
+.chart .axis, .chart .hair { stroke: var(--line); }
+.tip { position: absolute; pointer-events: none; background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px;
+       box-shadow: 0 2px 8px rgb(0 0 0 / .12); font-size: 13px; display: grid; max-width: 220px; z-index: 1; }
+.tip span { color: var(--quiet); }
+figure details { margin-top: 12px; }
+form.view, form.view + form { display: grid; gap: 12px; margin-bottom: 12px; }
+form.view + form { display: flex; align-items: end; border-top: 1px solid var(--line); padding-top: 12px; }
+fieldset.stack { display: grid; gap: 8px; justify-items: start; }
+.conditions { display: grid; gap: 8px; width: 100%; }
+.conditions:empty { display: none; }
+.condition { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 14px; }
+.condition b { min-width: 110px; }
+.condition button { margin-left: auto; }
+.picks { display: flex; flex-wrap: wrap; gap: 4px 14px; max-height: 140px; overflow-y: auto; flex: 1 1 240px; }
+.pair { display: flex; flex-wrap: wrap; gap: 6px; }
+.filters.card { align-items: end; padding: 16px; }
+.busy { opacity: .5; }
 .find input { width: 180px; padding: 6px 10px; }
 .hits .status { margin-left: 6px; }
 .hits a { color: var(--accent); }
@@ -58,6 +89,7 @@ button.primary { background: var(--accent); color: var(--accent-ink); border-col
 button:disabled { opacity: .5; cursor: default; }
 .actions { display: flex; gap: 6px; flex-wrap: wrap; }
 .inline { display: grid; gap: 8px; margin-top: 8px; padding: 10px; border: 1px dashed var(--line); border-radius: 6px; }
+.error:empty { display: none; }
 .error { color: var(--bad); font-size: 13px; }
 .detail { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; }
 canvas.sign { width: 100%; max-width: 560px; height: 200px; border: 1px solid var(--line); border-radius: 8px; background: #fff; touch-action: none; }

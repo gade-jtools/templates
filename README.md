@@ -29,6 +29,10 @@ Done so far:
    linked site or asset, and people's names. Plain Postgres: under 0.3 s with 100,000 jobs on a laptop.
    A record opens on the person's list screen for it, or else on a page of its own.
 10. Admin pages (`kernel/admin.py`): people and their roles, settings, and the audit log.
+11. Views (`kernel/views.py`): anyone can set up a list of records they may read, with filters, columns, sorting and a
+   bar or line chart, and save it. A saved view is private unless shared with a role, by an admin or by a role whose
+   template says `share: [roles]`. It holds the question, not the answer: each person sees only the records they may
+   read. A template's own report is drawn as a chart if its spec has `chart: { kind, by, value }`.
 
 The two larger examples: `examples/approvals/template.yaml`, loaded together with Work orders (both must be applied together).
 

@@ -137,7 +137,7 @@ class Search:
         return conn.execute(sql.SQL("SELECT t.* FROM {} t WHERE {} ORDER BY {}t.created_at DESC, t.id DESC LIMIT %s").format(
             sql.Identifier(entity), AND.join(where), first), (*params, *[q] * len(exact), PER_KIND + 1)).fetchall()
 
-    def _by_id(self, conn, caller: Caller, entity: str, ids: set) -> dict:
+    def by_id(self, conn, caller: Caller, entity: str, ids: set) -> dict:
         """The records among these that the caller may read."""
         flt = self.perms.read_filter(caller, entity)
         if flt.clause is None or not ids:
@@ -199,7 +199,7 @@ class Search:
             parent = self._parent(entity)
             for field_name, to in [*self._linked(entity).items(), *([parent] if parent else [])]:
                 wanted.setdefault(to, set()).update(r[field_name] for r in rows if r[field_name])
-        linked = {to: self._by_id(conn, caller, to, ids) for to, ids in wanted.items()}
+        linked = {to: self.by_id(conn, caller, to, ids) for to, ids in wanted.items()}
         users = {r[n] for entity, rows in [*((e, rs) for e, rs, _ in groups), *((e, d.values()) for e, d in linked.items())]
                  for r in rows for n, f in self.spec.entities[entity].items() if f.type == "ref" and f.to == "user" and r[n]}
         names = names_of(sorted(users))

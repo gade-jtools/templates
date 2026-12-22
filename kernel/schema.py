@@ -23,7 +23,7 @@ from .spec import Field, Spec
 
 PLATFORM_TABLES = {
     "audit_log", "spec_versions", "tenant_config", "timers", "notifications", "notification_reads",
-    "email_outbox", "sla_pauses",
+    "email_outbox", "sla_pauses", "saved_views",
 }
 
 # The kernel's own tables; every statement in it can be run again safely.

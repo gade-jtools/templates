@@ -1,11 +1,11 @@
-"""The app loads Work orders and Approvals together; tests that change one parse both."""
+"""The tests load Work orders and Approvals together; tests that change one parse both."""
 from pathlib import Path
 
 from kernel import spec
 
 ROOT = Path(__file__).resolve().parent.parent
-WORK_ORDERS_PATH = ROOT / "templates/work_orders/template.yaml"
-APPROVALS_PATH = ROOT / "templates/approvals/template.yaml"
+WORK_ORDERS_PATH = ROOT / "examples/work_orders/template.yaml"
+APPROVALS_PATH = ROOT / "examples/approvals/template.yaml"
 APPROVALS = APPROVALS_PATH.read_text()
 
 

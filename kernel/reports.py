@@ -1,4 +1,4 @@
-"""Reports a template ships as Python: templates/<template>/reports.py, one function per report.
+"""Reports a template ships as Python: reports.py beside its template.yaml, one function per report.
 
 The spec's `reports:` names each report and its columns; the function of the same name returns
 the rows, as dicts. It gets a Report, whose query() runs SQL in one read-only transaction on the

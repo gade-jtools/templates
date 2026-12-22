@@ -1,3 +1,0 @@
-# The templates the app loads, by folder, checked and applied together. The first one names the app.
-# Adding one here needs scripts.apply_spec for every tenant before the new version serves them.
-load: [work_orders, approvals]

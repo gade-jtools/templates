@@ -8,7 +8,7 @@ from tests.specs import APPROVALS_PATH, WORK_ORDERS_PATH, both  # noqa: F401
 from kernel import spec
 
 ROOT = Path(__file__).resolve().parent.parent
-WORK_ORDERS = ROOT / "templates/work_orders/template.yaml"
+WORK_ORDERS = ROOT / "examples/work_orders/template.yaml"
 
 
 def base() -> dict:

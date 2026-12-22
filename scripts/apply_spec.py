@@ -1,8 +1,8 @@
 """Check the template specs and create or update their tables in one tenant's database.
 
-    python -m scripts.apply_spec pilot-it --dry-run     # the app's specs (work orders and approvals)
+    python -m scripts.apply_spec pilot-it --dry-run     # the deployment's specs (SPEC_PATHS)
     python -m scripts.apply_spec pilot-it
-    python -m scripts.apply_spec pilot-it templates/work_orders/template.yaml templates/approvals/template.yaml
+    python -m scripts.apply_spec pilot-it examples/work_orders/template.yaml examples/approvals/template.yaml
 
 Every template the app loads must be applied together: a table not in the specs
 is refused, since dropping it would lose its data.

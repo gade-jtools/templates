@@ -1,3 +1,4 @@
+# The kernel alone: a deployment adds its templates on top and names them in SPEC_PATHS.
 # One image for the API, the scheduler and the admin scripts; ECS picks the command.
 FROM python:3.13-slim
 
@@ -10,7 +11,6 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY kernel kernel
 COPY db db
 COPY scripts scripts
-COPY templates templates
 COPY web web
 
 RUN useradd --system --uid 10001 appuser

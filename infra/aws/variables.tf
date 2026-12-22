@@ -56,3 +56,9 @@ variable "db_instance_class" {
   type    = string
   default = "db.t4g.small"
 }
+
+variable "spec_paths" {
+  description = "The deployment's templates: comma-separated paths of template.yaml files inside the image. The kernel's own image has none; build one on top that copies them in."
+  type        = string
+  default     = ""
+}

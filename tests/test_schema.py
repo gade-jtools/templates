@@ -13,7 +13,7 @@ from kernel import schema, spec
 from kernel.config import settings
 
 ROOT = Path(__file__).resolve().parent.parent
-WORK_ORDERS = (ROOT / "templates/work_orders/template.yaml").read_text()
+WORK_ORDERS = (ROOT / "examples/work_orders/template.yaml").read_text()
 
 
 @pytest.fixture

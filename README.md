@@ -1,21 +1,27 @@
-# Business app templates: Work orders and Approvals
+# Application platform kernel
 
-Phase 1 of the business app templates platform is the Work orders template, run as an internal pilot by IT support.
-Phase 2 has started: the Approvals template runs in the same app and tenant databases.
-Design: the "Work orders pilot: engineering spec" doc and the "Business app templates" whiteboard.
+One kernel, built once: sign-in, roles, a database per customer, audit log, notifications, files, search,
+reporting and a workflow engine. What an application does is declared in templates, which are YAML specs;
+customers get configuration and extensions, never a fork. Only the kernel is built up front. Templates and
+everything else are built when a customer needs them.
+Design: the "Application platform kernel" whiteboard.
+
+The kernel ships no templates. A deployment names its own in `SPEC_PATHS`, comma-separated paths of
+`template.yaml` files; the first one names the app. Without any, it runs with no records or screens.
+`examples/` holds three, which the tests run on: Work orders and Approvals (loaded together), and a visitor log.
 
 ## Status
 
 Done so far:
 
 1. Tenant setup and Keycloak sign-in.
-2. The spec loader and its checks; tables created from `templates/work_orders/template.yaml`.
+2. The spec loader and its checks; tables created from `examples/work_orders/template.yaml`.
 3. The internal API, generated from the spec, with permission checks and the audit log (`kernel/api.py`).
 4. The workflow engine: moves and their checks, rules, the due-by clock and timers (`kernel/engine.py`).
 5. The screens: seven screens declared under `forms` in the spec and drawn by `web/app.js`.
 6. CSV import (dry run first, all or nothing) and export (`kernel/csv_io.py`).
 7. Reports: declared under `reports` in the spec, computed by the template's own Python
-   (`templates/work_orders/reports.py`), read-only and limited to what the caller may read (`kernel/reports.py`).
+   (`examples/work_orders/reports.py`), read-only and limited to what the caller may read (`kernel/reports.py`).
 8. Notifications in the screens (`kernel/notifications.py`): a list, an unread count and mark as read.
    Each person's read marks are their own, also for a notification sent to a whole role. Tenants set up
    earlier get the table for it from `scripts.apply_spec`; run that before starting the new version.
@@ -23,7 +29,7 @@ Done so far:
    linked site or asset, and people's names. Plain Postgres: under 0.3 s with 100,000 jobs on a laptop.
    A record opens on the person's list screen for it, or else on a page of its own.
 
-Phase 2, started: `templates/approvals/template.yaml`, loaded together with Work orders (both must be applied together).
+The two larger examples: `examples/approvals/template.yaml`, loaded together with Work orders (both must be applied together).
 
 - Spend requests go through at most two levels: an approver decides alone up to the tenant's
   `approval_level1_limit`, above it sends the request on to a manager. Nobody decides their own request.
@@ -50,10 +56,12 @@ Phase 2, started: `templates/approvals/template.yaml`, loaded together with Work
   On those days (tenant time zone) the stand-in has the approver role: screens, emails and moves,
   work orders included. A stand-in cannot name stand-ins, and still cannot decide their own request.
 
-Phase 3, done: the kernel (`kernel/`) names no template (`docs/phase3-kernel-plan.md`). To add a template, write
-`templates/<name>/template.yaml`, list it in `templates/load.yaml`, and run `scripts.apply_spec` for every tenant.
-`templates/visitor_log/` is a small example in YAML alone; it is not loaded. To try it on a tenant of its own, set
-`SPEC_PATHS=templates/visitor_log/template.yaml` for the scripts and the server.
+## Adding a template
+
+Write a `template.yaml` (and a `reports.py` beside it for reports in Python), add it to `SPEC_PATHS` for the
+server, the scheduler and the scripts, and run `scripts.apply_spec` for every tenant. The kernel names no template
+(`docs/phase3-kernel-plan.md`); a test keeps it so. `examples/visitor_log/` is a small one in YAML alone.
+The Docker image holds the kernel only: build a deployment's image on top of it, copying its templates in.
 
 ## Run locally
 
@@ -61,6 +69,8 @@ Phase 3, done: the kernel (`kernel/`) names no template (`docs/phase3-kernel-pla
 docker compose up -d                       # Postgres :55432, Keycloak :18080, S3Mock :9090
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 
+# Needed in every shell below: which templates this deployment runs.
+export SPEC_PATHS=examples/work_orders/template.yaml,examples/approvals/template.yaml
 .venv/bin/python -m scripts.create_tenant pilot-it "IT support pilot"
 .venv/bin/python -m scripts.dev_user pilot-it tech1 technician   # password goes to .dev-credentials.json
 

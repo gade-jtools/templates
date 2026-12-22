@@ -22,7 +22,7 @@ from kernel.main import SPEC
 
 from .conftest import CREDS, ROOT, _stack_up
 
-FOLDER = ROOT / "templates/visitor_log"
+FOLDER = ROOT / "examples/visitor_log"
 TENANT, DB = "visitor-test", "tenant_visitor_test"
 USERS = {"host1": "host", "host2": "host", "reception1": "reception"}
 ENV = {**os.environ, "SPEC_PATHS": str(FOLDER / "template.yaml")}

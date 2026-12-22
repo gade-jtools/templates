@@ -25,7 +25,7 @@ def template_names() -> set[str]:
     from kernel.main import SPEC
     fields = Counter(n for e in SPEC.entities.values() for n in e)
     settings = set(SPEC.settings)
-    folders = {p.parent.name for p in ROOT.glob("templates/*/template.yaml")}
+    folders = {p.parent.name for p in ROOT.glob("examples/*/template.yaml")}
     return (set(SPEC.entities) | folders | {n for n, c in fields.items() if c == 1} | settings) - GENERIC | {"site", "asset"}
 
 

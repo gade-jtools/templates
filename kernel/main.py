@@ -1,8 +1,7 @@
-"""The API and screens for the templates named in templates/load.yaml, loaded together from their specs."""
+"""The API and screens for the templates this deployment names, loaded together from their specs."""
 import os
 from pathlib import Path
 
-import yaml
 from fastapi import FastAPI
 
 from . import reports as reports_mod
@@ -13,10 +12,9 @@ from .screens_api import build_screens_router, names
 from .search import build_search_router
 from .auth import Caller, CallerDep, use_roles
 
-TEMPLATES = Path(__file__).resolve().parent.parent / "templates"
-# Comma-separated spec files in SPEC_PATHS load others; all are combined and checked as one.
-SPEC_PATHS = [Path(p) for p in os.getenv("SPEC_PATHS", "").split(",") if p] or [
-    TEMPLATES / name / "template.yaml" for name in yaml.safe_load((TEMPLATES / "load.yaml").read_text())["load"]]
+# The deployment's templates: comma-separated spec files, combined and checked as one; the first
+# names the app. The kernel ships none: without any it runs with no records or screens of its own.
+SPEC_PATHS = [Path(p.strip()) for p in os.getenv("SPEC_PATHS", "").split(",") if p.strip()]
 
 # Read and check the specs at start-up: a spec that fails its checks stops the app starting.
 SPEC = spec_mod.load_all(SPEC_PATHS)
@@ -24,7 +22,7 @@ REPORTS = reports_mod.load(SPEC, SPEC_PATHS)     # the templates' own report cod
 ROLES = list(SPEC.roles)     # every role the loaded templates define
 use_roles(ROLES)
 
-app = FastAPI(title="Business app templates", version="0.6.0")
+app = FastAPI(title="Application platform kernel", version="0.6.0")
 
 
 @app.get("/health")
@@ -47,7 +45,7 @@ def me(caller: Caller = CallerDep) -> dict:
 def public_config() -> dict:
     """The app's name, and where the screens send people to sign in. Public: it holds no secrets."""
     from .config import settings
-    return {"name": SPEC.title, "keycloak_url": settings.keycloak_url, "client_id": settings.client_id}
+    return {"name": SPEC.title or "Platform", "keycloak_url": settings.keycloak_url, "client_id": settings.client_id}
 
 
 # Generated routes come last so "me", "notifications", "files", "reports" and "_spec" are never read as entity names.

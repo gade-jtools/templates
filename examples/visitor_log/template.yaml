@@ -1,6 +1,6 @@
 # Visitor log template spec: who is expected, who is in the building, who has left.
 # YAML alone, with no code of its own: the proof that a template needs no kernel change.
-# Not in templates/load.yaml, so no tenant gets it until someone adds it there.
+# An example: no tenant gets it unless its deployment names it in SPEC_PATHS.
 template: visitor_log
 title: Visitor log
 version: 1.0

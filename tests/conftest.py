@@ -6,6 +6,7 @@ test run starts by emptying its records, so it holds only the latest run's data.
 The audit log is kept: it is append-only by design.
 """
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -13,10 +14,13 @@ from pathlib import Path
 import httpx
 import pytest
 
-from kernel.config import settings
-from kernel.main import ROLES
-
 ROOT = Path(__file__).resolve().parent.parent
+# The kernel has no templates of its own; the tests run it, and the scripts they start, on two examples.
+os.environ["SPEC_PATHS"] = ",".join(str(ROOT / "examples" / t / "template.yaml") for t in ("work_orders", "approvals"))
+
+from kernel.config import settings  # noqa: E402
+from kernel.main import ROLES  # noqa: E402
+
 CREDS = ROOT / ".dev-credentials.json"
 API_TENANT = "api-test"
 API_USERS = {f"{role}1": role for role in ROLES} | {"requester2": "requester", "technician2": "technician"}

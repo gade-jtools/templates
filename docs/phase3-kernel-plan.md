@@ -2,6 +2,8 @@
 
 Status: done, all ten steps (2026-12-21); no mentions left. Written against commit 8508208 (109 tests).
 
+Since then the templates moved to `examples/`, and `SPEC_PATHS` replaced `templates/load.yaml`.
+
 ## Goal
 
 Phase 3 is done when both templates run on a kernel that never names a template's

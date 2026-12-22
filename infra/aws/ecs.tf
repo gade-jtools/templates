@@ -80,6 +80,7 @@ locals {
     S3_REGION            = var.region
     APP_ORIGINS          = "https://${var.app_host}"
     MAIL_FROM            = var.mail_from
+    SPEC_PATHS           = var.spec_paths
   } : { name = k, value = v }]
 
   app_secrets = concat([

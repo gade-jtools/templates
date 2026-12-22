@@ -273,7 +273,8 @@ class Engine:
         note = row.get(do.get("note_from")) if do.get("note_from") else None
         text_needs = [n for n in m.needs if n in fields and fields[n].type in ("text", "long_text")]
         if text_needs:
-            values[text_needs[0]] = f"{self._label(row)} was rejected" + (f": {note}" if note else "")
+            what = f"Cost approval {row['number']}" if row.get("number") else "The approval"
+            values[text_needs[0]] = f"{what} was rejected" + (f": {note}" if note else "")
         self._apply_move(conn, "system", m, subject, values, effects, depth + 1)
 
     # -- moves ------------------------------------------------------------

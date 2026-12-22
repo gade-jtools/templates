@@ -19,7 +19,9 @@ function h(tag, attrs = {}, ...kids) {
   for (const kid of kids.flat()) if (kid != null && kid !== false) el.append(kid instanceof Node ? kid : String(kid));
   return el;
 }
-const human = s => s.replace(/_/g, " ").replace(/^./, c => c.toUpperCase());
+// Field names that read badly as words get a plain label instead.
+const LABELS = { subject_label: "For", subject_type: "For type", subject_id: "For record" };
+const human = s => LABELS[s] || s.replace(/_/g, " ").replace(/^./, c => c.toUpperCase());
 function toast(msg) { const t = document.getElementById("toast"); t.textContent = msg; t.className = "show"; clearTimeout(t._h); t._h = setTimeout(() => t.className = "", 3500); }
 
 // ---------- sign-in: OpenID Connect code flow with PKCE ----------

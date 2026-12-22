@@ -109,7 +109,7 @@ def test_dropping_a_field_is_refused_and_nothing_changes(db):
 def test_changing_a_type_is_refused(db):
     schema.apply(db, both(WORK_ORDERS))
     db.commit()
-    newer = with_change(lambda r: r["entities"]["part_used"]["quantity"].update(type="text"))
+    newer = with_change(lambda r: r["entities"]["part_used"]["part"].update(type="number"))
     with pytest.raises(schema.SchemaRefused, match="change type"):
         schema.apply(db, newer)
 

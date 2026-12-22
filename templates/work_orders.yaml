@@ -71,6 +71,14 @@ workflow:
         unless_open: { entity: approval_request, states: [submitted, level_2, returned] } }   # waits for cost approval
     - { name: close, from: completed, to: closed, who: manager }   # once Invoicing exists: system, when the invoice is sent
 
+# Totals over child records. A job's cost: parts (quantity x unit cost) plus time
+# (hours x hourly rate), in minor units; the cost rule below compares it with cost_limit.
+rollups:
+  work_order:
+    cost:
+      - { from: part_used, multiply: [quantity, unit_cost] }
+      - { from: time_entry, multiply: [rate], hours_between: [start, end] }
+
 # Per-tenant settings; change them with scripts.tenant_settings <tenant> --set NAME=VALUE.
 settings:
   cost_limit: { type: money, default: "1000.00",

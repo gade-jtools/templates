@@ -176,3 +176,17 @@ def test_technician_logs_time_only_as_themselves(as_, world):
     assert r.status_code == 403 and "only name yourself" in r.text
     r = client.post("/api/time_entry", headers=as_("technician1"), json=entry)
     assert r.status_code == 201 and r.json()["technician"] == world["tech"]["technician1"]["id"]
+
+
+def test_job_cost_adds_parts_and_time_from_the_spec_rollup(as_, world):
+    job = scheduled_job(as_, world)
+    r = client.post("/api/part_used", headers=as_("technician1"),
+                    json={"work_order": job["id"], "part": "Cable", "quantity": 3, "unit_cost": 1250})
+    assert r.status_code == 201, r.text
+    r = client.post("/api/time_entry", headers=as_("technician1"),     # technician: filled in as themselves
+                    json={"work_order": job["id"], "start": "2026-12-22T10:00:00+00:00",
+                          "end": "2026-12-22T11:30:00+00:00", "rate": 4000})
+    assert r.status_code == 201, r.text
+    with db() as c:
+        # 3 x 12.50 + 1.5 h x 40.00 = 37.50 + 60.00 = 97.50
+        assert Engine(SPEC).cost(c, "work_order", job["id"]) == 9750

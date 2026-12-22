@@ -11,13 +11,9 @@ ALLOWED = {
     "app/engine.py": {
         "due_by": 12,
         "escalate_manager_after_minutes": 1,
-        "part_used": 2,
-        "quantity": 1,
         "remind_before_minutes": 1,
         "sla_minutes": 1,
         "technician": 7,
-        "time_entry": 2,
-        "unit_cost": 1,
         "work_order": 1
     },
     "app/screens_api.py": {

@@ -33,6 +33,7 @@ from dataclasses import dataclass, field
 from psycopg import sql
 from psycopg.types.json import Jsonb
 
+from . import spec as spec_mod
 from .spec import Move, Spec
 from .worktime import Calendar
 
@@ -169,21 +170,24 @@ class Engine:
                     self.after_change(conn, entity, rid, {target}, effects=effects, depth=depth + 1)
         return effects
 
-    def cost(self, conn, entity: str, rid) -> int:
-        """Parts (quantity x unit cost) plus time (hours x hourly rate), in minor units."""
+    def rollup(self, conn, entity: str, rid, name: str) -> int:
+        """A total the spec declares over child records (rollups:), rounded to whole units."""
         total = 0
-        for child, (ref, parent) in self.children.items():
-            if parent != entity:
-                continue
-            q = None
-            if child == "part_used":
-                q = "SELECT coalesce(sum(quantity * unit_cost), 0) AS c FROM part_used WHERE {} = %s"
-            elif child == "time_entry":
-                q = ("SELECT coalesce(sum(extract(epoch FROM (\"end\" - start)) / 3600 * rate), 0) AS c "
-                     "FROM time_entry WHERE {} = %s")
-            if q:
-                total += conn.execute(sql.SQL(q).format(sql.Identifier(ref)), (rid,)).fetchone()["c"]
+        for term in self.spec.rollups.get(entity, {}).get(name, []):
+            child = term["from"]
+            factors = [sql.Identifier(n) for n in term["multiply"]]
+            if term.get("hours_between"):
+                a, b = (sql.Identifier(n) for n in term["hours_between"])
+                factors.append(sql.SQL("extract(epoch FROM ({} - {})) / 3600").format(b, a))
+            q = sql.SQL("SELECT coalesce(sum({}), 0) AS c FROM {} WHERE {} = %s").format(
+                sql.SQL(" * ").join(factors), sql.Identifier(child),
+                sql.Identifier(spec_mod.child_ref(self.spec, child, entity)))
+            total += conn.execute(q, (rid,)).fetchone()["c"]
         return int(round(total))
+
+    def cost(self, conn, entity: str, rid) -> int:
+        """The entity's `cost` rollup, in minor units."""
+        return self.rollup(conn, entity, rid, "cost")
 
     def _cost_rules(self, conn, entity: str, rid, cfg: dict, effects: Effects, depth: int) -> None:
         for rule, when, do in self._rules(entity, "cost"):

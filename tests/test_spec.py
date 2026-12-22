@@ -139,3 +139,16 @@ def test_screen_filter_status_must_exist():
     raw = base()
     raw["forms"]["my_jobs"]["filter"] = {"status": "scheduled,lost"}
     assert any("unknown status 'lost'" in p for p in refused(raw))
+
+
+def test_rollups_are_checked():
+    cases = [
+        (lambda r: r["rollups"]["work_order"]["cost"][0].update(multiply=["part"]), "not a number or money field"),
+        (lambda r: r["rollups"]["work_order"]["cost"][1].update(hours_between=["start"]), "two datetime fields"),
+        (lambda r: r["rollups"]["work_order"]["cost"][0].update({"from": "site"}), "no single field pointing"),
+        (lambda r: r["rollups"]["work_order"].pop("cost"), "needs a 'cost' rollup"),
+    ]
+    for change, says in cases:
+        raw = base()
+        change(raw)
+        assert any(says in p for p in refused(raw)), says

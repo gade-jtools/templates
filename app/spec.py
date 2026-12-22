@@ -127,6 +127,9 @@ class Spec:
     #                                escalate: role, then: setting}], times in working minutes
     deadlines: list[dict] = field(default_factory=list)
     settings: dict[str, Setting] = field(default_factory=dict)
+    # Totals over child records: {entity: {name: [{from, multiply: [fields], hours_between?: [a, b]}]}}.
+    # A cost rule on an entity uses its `cost` rollup.
+    rollups: dict[str, dict[str, list[dict]]] = field(default_factory=dict)
     source: str = field(repr=False, default="")
 
     @property
@@ -190,6 +193,12 @@ def _combine(raws: list[dict], problems: list[str]) -> dict:
             if key not in raw:
                 problems.append(f"missing top-level '{key}'")
         _default_rule_entity(raw)
+        for name, sums in (raw.get("rollups") or {}).items():
+            out.setdefault("rollups", {})
+            for total, terms in (sums or {}).items() if isinstance(sums, dict) else ():
+                if total in out["rollups"].setdefault(name, {}):
+                    problems.append(f"rollup '{name}.{total}' is defined in two templates")
+                out["rollups"][name][total] = terms
         for key in ("entities", "forms", "settings"):
             out.setdefault(key, {})
             for name, value in (raw.get(key) or {}).items():
@@ -307,6 +316,7 @@ def _build(raw: dict, problems: list[str]) -> Spec:
         stand_ins=_build_stand_ins(raw.get("stand_ins"), problems),
         deadlines=list(raw.get("deadlines") or []),
         settings=_build_settings(raw.get("settings"), problems),
+        rollups=dict(raw.get("rollups") or {}),
     )
 
 
@@ -343,6 +353,7 @@ def _check(spec: Spec, problems: list[str]) -> None:
     _check_fields(spec, problems)
     _check_stand_ins(spec, problems)
     _check_settings(spec, problems)
+    _check_rollups(spec, problems)
     _check_deadlines(spec, problems)
     _check_workflow(spec, problems)
     _check_roles(spec, problems)
@@ -474,6 +485,51 @@ def _uses_setting(spec: Spec, label: str, name, kind: str, problems: list[str]) 
     s = spec.settings.get(name) if isinstance(name, str) else None
     if s is None or s.type != kind or s.per is not None:
         problems.append(f"{label}: '{name}' is not a declared {kind} setting")
+
+
+ROLLUP_KEYS = {"from", "multiply", "hours_between"}
+
+
+def child_ref(spec: Spec, child: str, parent: str) -> str | None:
+    """The field by which `child` records point at `parent` records, if exactly one."""
+    refs = [f.name for f in spec.entities.get(child, {}).values() if f.type == "ref" and f.to == parent]
+    return refs[0] if len(refs) == 1 else None
+
+
+def _check_rollups(spec: Spec, problems: list[str]) -> None:
+    if not isinstance(spec.rollups, dict):
+        problems.append("rollups must map an entity to its totals")
+        return
+    for entity, totals in spec.rollups.items():
+        if entity not in spec.entities or not isinstance(totals, dict):
+            problems.append(f"rollups: '{entity}' is not an entity with a mapping of totals")
+            continue
+        for name, terms in totals.items():
+            label = f"rollup '{entity}.{name}'"
+            if not isinstance(terms, list) or not terms:
+                problems.append(f"{label}: needs a list of sums")
+                continue
+            for t in terms:
+                if not isinstance(t, dict) or set(t) - ROLLUP_KEYS or "from" not in t or not t.get("multiply"):
+                    problems.append(f"{label}: each sum takes from and multiply, and optionally hours_between")
+                    continue
+                child = t["from"]
+                if child_ref(spec, child, entity) is None:
+                    problems.append(f"{label}: '{child}' has no single field pointing at {entity}")
+                    continue
+                fields = spec.entities[child]
+                for n in t["multiply"]:
+                    if n not in fields or fields[n].type not in ("number", "money"):
+                        problems.append(f"{label}: '{child}.{n}' is not a number or money field")
+                hb = t.get("hours_between")
+                if hb is not None and (not isinstance(hb, list) or len(hb) != 2
+                                       or any(n not in fields or fields[n].type != "datetime" for n in hb)):
+                    problems.append(f"{label}: hours_between takes two datetime fields of {child}")
+    for i, rule in enumerate(spec.rules):
+        when = rule.get("when") if isinstance(rule, dict) else None
+        if isinstance(when, dict) and "cost" in when and "cost" not in spec.rollups.get(when.get("entity"), {}):
+            problems.append(f"rule {rule.get('name', i + 1)}: a cost condition needs a 'cost' rollup "
+                            f"on {when.get('entity')}")
 
 
 DEADLINE_KEYS = {"entity", "in", "remind", "after", "escalate", "then"}

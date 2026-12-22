@@ -1,6 +1,7 @@
 # Work orders template spec. Only your team edits this file.
 # The app reads it at start-up; scripts.apply_spec checks it and creates the tables.
 template: work_orders
+title: Work orders
 version: 1.0
 
 entities:
@@ -68,7 +69,8 @@ workflow:
     - { name: hold, from: in_progress, to: on_hold, who: technician, needs: [reason] }
     - { name: resume, from: on_hold, to: in_progress, who: technician }
     - { name: complete, from: in_progress, to: completed, who: technician, needs: [time_entries, customer_signoff],
-        unless_open: { entity: approval_request, states: [submitted, level_2, returned] } }   # waits for cost approval
+        unless_open: { entity: approval_request, states: [submitted, level_2, returned],   # waits for cost approval
+                       says: "waiting for approval {number} ({status})" } }
     - { name: close, from: completed, to: closed, who: manager }   # once Invoicing exists: system, when the invoice is sent
 
 # The due-by clock. The rule due_by_from_priority sets the time; this says when it runs. It pauses on
@@ -122,7 +124,8 @@ rules:
                                 The job cannot be completed until this is approved." } }
   - name: hold_when_cost_rejected
     when: { entity: approval_request, status: rejected }
-    do: { subject_move: hold, note_from: decision_note, notify_role: dispatcher }
+    do: { subject_move: hold, note: "Cost approval {number} was rejected", note_from: decision_note,
+          notify_role: dispatcher }
 
 roles:
   requester: { create: [work_order, attachment], read: [mine.requester, site, asset] }
@@ -186,11 +189,13 @@ forms:
     entity: work_order
     move: complete
     signature: { field: customer_signoff, set: { kind: signature }, at: taken_at }   # saved as an attachment
+    texts: { record: Job, none: No jobs are ready to complete.,
+             ask: The requester signs below to confirm the job is done. }
   reports:
     title: Reports
     role: manager
     kind: report
     reports: [overdue, cost_per_site]
-    list: { entity: work_order, filter: { status: completed }, columns: [number, title, site, cost_limit_exceeded], actions: [close] }
+    list: { title: Completed jobs, entity: work_order, filter: { status: completed }, columns: [number, title, site, cost_limit_exceeded], actions: [close] }
 
 events: [work_order.created, work_order.moved, work_order.completed]

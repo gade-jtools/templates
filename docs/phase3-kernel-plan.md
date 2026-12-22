@@ -73,9 +73,9 @@ Each step keeps every test passing and is its own commit.
    goes (`signature:`). Removed the last 30 mentions.
 9. **Packages.** `app/` becomes `kernel/`. Each template becomes a folder with its YAML and
    any extensions: `templates/work_orders/`, `templates/approvals/`. The Dockerfile, scripts
-   and READMEs follow. Also move the last template wording out of the kernel, which the
-   boundary test cannot see: "Cost approval ... was rejected" and "waiting for a decision" in
-   `engine.py`, and "job" on the sign-off and report screens in `web/app.js`.
+   and READMEs follow. Before the move, in its own commit (done): the template wording the
+   boundary test cannot see went into the specs too, as `says`, `note`, `texts` and `title`,
+   each with a neutral default.
 10. **Proof.** Add a small third template as YAML alone, such as a visitor log with a
     two-step workflow. Its tests run with no kernel change.
 

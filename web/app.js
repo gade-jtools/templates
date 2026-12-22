@@ -1,4 +1,4 @@
-// Screen renderer: draws every screen from /api/_spec. Nothing here knows about work orders.
+// Screen renderer: draws every screen from /api/_spec. Nothing here knows about any template.
 "use strict";
 
 let KC = "", CLIENT = "";                 // from /api/config; one Keycloak realm per tenant, named t-<tenant>
@@ -345,14 +345,15 @@ async function screenDetail(form, id) {
 }
 
 async function screenSignoff(form) {
+  const texts = form.texts || {};
   const m = SPEC.moves.find(x => x.name === form.move);
   const { items: all } = await api(`/${form.entity}?status=${encodeURIComponent(m.from)}&limit=100`);
   const items = all.filter(r => (r.allowed_moves || []).includes(m.name));
   const waiting = all.filter(r => r.blocked_moves?.[m.name])
     .map(r => h("li", {}, `${labelOf(form.entity, r)} · ${r.title}: ${r.blocked_moves[m.name]}`));
-  const note = waiting.length ? h("div", { class: "card" }, h("p", {}, "Not ready to sign off yet:"), h("ul", {}, waiting)) : null;
-  if (!items.length) return [h("p", { class: "quiet" }, `No jobs are ready to ${moveName(m).toLowerCase()}.`), note];
-  const sel = h("select", { name: "job", required: true }, items.map(r => h("option", { value: r.id }, `${labelOf(form.entity, r)} · ${r.title}`)));
+  const note = waiting.length ? h("div", { class: "card" }, h("p", {}, "Not ready yet:"), h("ul", {}, waiting)) : null;
+  if (!items.length) return [h("p", { class: "quiet" }, texts.none || `Nothing is ready to ${moveName(m).toLowerCase()}.`), note];
+  const sel = h("select", { name: "record", required: true }, items.map(r => h("option", { value: r.id }, `${labelOf(form.entity, r)} · ${r.title}`)));
   const canvas = h("canvas", { class: "sign", "aria-label": "Signature pad" });
   const err = h("p", { class: "error", role: "alert" });
   let drawn = false;
@@ -368,29 +369,29 @@ async function screenSignoff(form) {
   const clear = h("button", { type: "button", onclick: () => { canvas.getContext("2d").clearRect(0, 0, canvas.width, canvas.height); drawn = false; } }, "Clear");
   const submit = h("button", { class: "primary", type: "button", onclick: async () => {
     err.textContent = "";
-    if (!drawn) { err.textContent = "The requester signs in the box first."; return; }
+    if (!drawn) { err.textContent = "The box is still empty: sign it first."; return; }
     submit.disabled = true;
     try {
       const blob = await new Promise(r => canvas.toBlob(r, "image/png"));
       let signed = await upload(blob, "signature.png");
-      const job = items.find(r => r.id === sel.value);
+      const record = items.find(r => r.id === sel.value);
       // The signature goes on the record itself, or in a record of its own that points back at it.
       const { field, set, at: signedAt } = form.signature, holder = fieldsOf(form.entity)[field];
       if (holder.type === "ref") {
         const has = Object.entries(fieldsOf(holder.to));
         const back = has.find(([, f]) => f.type === "ref" && f.to === form.entity)[0], fileField = has.find(([, f]) => f.type === "file")[0];
-        signed = (await api(`/${holder.to}`, { method: "POST", json: { ...set, [back]: job.id, [fileField]: signed,
+        signed = (await api(`/${holder.to}`, { method: "POST", json: { ...set, [back]: record.id, [fileField]: signed,
           ...(signedAt ? { [signedAt]: new Date().toISOString() } : {}) } })).id;
       }
-      const fresh = await api(`/${form.entity}/${job.id}`);
-      await api(`/${form.entity}/${job.id}/moves/${m.name}`, { method: "POST", json: { version: fresh.version, [field]: signed } });
-      toast(`${labelOf(form.entity, job)} ${human(m.to).toLowerCase()}`); render();
+      const fresh = await api(`/${form.entity}/${record.id}`);
+      await api(`/${form.entity}/${record.id}/moves/${m.name}`, { method: "POST", json: { version: fresh.version, [field]: signed } });
+      toast(`${labelOf(form.entity, record)} ${human(m.to).toLowerCase()}`); render();
     } catch (e) {
       err.textContent = e.missing.length ? `Not yet: ${e.missing.map(human).join(", ")} missing.` : e.message;
       submit.disabled = false;
     }
   } }, `Sign and ${moveName(m).toLowerCase()}`);
-  return [h("div", { class: "card fields" }, h("label", {}, "Job", sel), h("p", { class: "quiet" }, "The requester signs below to confirm the job is done."), canvas, err,
+  return [h("div", { class: "card fields" }, h("label", {}, texts.record || human(form.entity), sel), h("p", { class: "quiet" }, texts.ask || "Sign below."), canvas, err,
     h("div", { class: "actions" }, clear, submit)), note];
 }
 
@@ -406,7 +407,7 @@ async function screenReport(form) {
     out.push(h("table", {}, h("thead", {}, h("tr", {}, cols.map(c => h("th", { class: num(c) ? "num" : "" }, human(c))))),
       h("tbody", {}, items.map(r => h("tr", {}, cols.map(c => h("td", { class: num(c) ? "num" : "" }, cell(c, r[c]))))))));
   }
-  if (form.list) { out.push(h("h2", {}, `${human(form.list.filter?.status || "")} jobs`)); out.push(...await table(form.list)); }
+  if (form.list) { out.push(h("h2", {}, form.list.title || human(form.list.entity))); out.push(...await table(form.list)); }
   return out;
 }
 
@@ -440,6 +441,7 @@ async function start() {
   try {
     const cfg = await (await fetch("/api/config")).json();
     KC = cfg.keycloak_url; CLIENT = cfg.client_id;
+    document.title = document.getElementById("brand").textContent = cfg.name;
   } catch (e) { $main.replaceChildren(h("p", { class: "error" }, "Could not load settings.")); return; }
   const p = new URLSearchParams(location.search);
   if (p.get("tenant")) localStorage.setItem("tenant", p.get("tenant"));

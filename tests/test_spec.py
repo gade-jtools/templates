@@ -198,3 +198,20 @@ def test_approval_request_options_are_checked():
 
 def test_filled_in_words_are_not_filled_again():
     assert spec.fill("{record}: {limit}", {"record": "Fix {limit} sign", "limit": "5.00"}) == "Fix {limit} sign: 5.00"
+
+
+def test_wording_uses_only_words_the_engine_fills_in():
+    cases = [
+        (lambda r: r["workflow"]["moves"][6]["unless_open"].update(says="see {link}"), "unknown word '{link}'"),
+        (lambda r: r["rules"][2]["do"].update(note="No: {why}"), "unknown word '{why}'"),
+        (lambda r: r["clock"]["timers"][0].update(says="due {when}"), "unknown word '{when}'"),
+        (lambda r: r["forms"]["signoff"]["texts"].update(footer="x"), "texts takes ask, none, record"),
+    ]
+    for change, says in cases:
+        raw = base()
+        change(raw)
+        assert any(says in p for p in refused(raw)), says
+
+
+def test_the_app_is_named_after_its_first_template():
+    assert both(WORK_ORDERS.read_text()).title == "Work orders"

@@ -131,6 +131,10 @@ class Engine:
     def _label(row: dict) -> str:
         return f"{row.get('number') or ''} \u201c{row.get('title') or ''}\u201d".strip()
 
+    def _words(self, row: dict) -> dict[str, str]:
+        """What a spec's wording may say about a record with a workflow (spec.RECORD_WORDS)."""
+        return {"record": self._label(row), "number": row.get("number") or "", "status": row["status"].replace("_", " ")}
+
     # -- rules ------------------------------------------------------------
 
     def after_change(self, conn, entity: str, rid, changed: set[str], created: bool = False,
@@ -291,8 +295,8 @@ class Engine:
         note = row.get(do.get("note_from")) if do.get("note_from") else None
         text_needs = [n for n in m.needs if n in fields and fields[n].type in ("text", "long_text")]
         if text_needs:
-            what = f"Cost approval {row['number']}" if row.get("number") else "The approval"
-            values[text_needs[0]] = f"{what} was rejected" + (f": {note}" if note else "")
+            text = spec_mod.fill(do.get("note") or "{record} is {status}", self._words(row))
+            values[text_needs[0]] = text + (f": {note}" if note else "")
         self._apply_move(conn, "system", m, subject, values, effects, depth + 1)
 
     # -- moves ------------------------------------------------------------
@@ -300,7 +304,7 @@ class Engine:
     def check_move(self, m: Move, row: dict, actor: str, cfg: dict, conn=None) -> tuple[int, str] | None:
         """Why this move may not be made on this record now, beyond role and state; None if it may."""
         if m.not_by and row.get(m.not_by) is not None and str(row[m.not_by]) == actor:
-            return 403, f"you may not {m.label.lower() if m.label else m.name} your own request"
+            return 403, f"you may not {m.label.lower() if m.label else m.name} your own {m.entity.replace('_', ' ')}"
         if m.guard:
             value = row.get(m.guard["field"]) or 0
             key = m.guard.get("at_most") or m.guard.get("over")
@@ -308,17 +312,16 @@ class Engine:
             per = m.guard.get("per")
             if per:   # e.g. approval_level1_limit_by_kind: {"expense": 100000}; other types use the general limit
                 limit = int((cfg.get(f"{key}_by_{per}") or {}).get(row.get(per), limit))
-            if "at_most" in m.guard and value > limit:
-                return 409, f"over {money(limit)}: a manager must approve it too; send it on instead"
-            if "over" in m.guard and value <= limit:
-                return 409, f"within {money(limit)}: approve it here"
+            if ("at_most" in m.guard and value > limit) or ("over" in m.guard and value <= limit):
+                default = "over {limit}" if "at_most" in m.guard else "within {limit}"
+                return 409, spec_mod.fill(m.guard.get("says") or default, {"limit": money(limit)})
         if m.unless_open and conn is not None:
             u = m.unless_open
             pending = conn.execute(sql.SQL("SELECT number, status FROM {} WHERE subject_type = %s AND subject_id = %s "
                                            "AND status = ANY(%s) LIMIT 1").format(sql.Identifier(u["entity"])),
                                    (m.entity, str(row["id"]), list(u.get("states") or ()))).fetchone()
             if pending:
-                return 409, f"waiting for approval {pending.get('number') or ''} ({pending['status'].replace('_', ' ')})"
+                return 409, spec_mod.fill(u.get("says") or "waiting for {number} ({status})", self._words(pending))
         return None
 
     def move(self, conn, actor: str, roles: frozenset[str], granted: set[str], entity: str,
@@ -472,9 +475,10 @@ class Engine:
                 _, state, step, role = t["kind"].split(":", 3)
                 if row is not None and row["status"] == state:
                     waiting = f"{self._label(row)}" + (f" ({money(row['amount'])})" if row.get("amount") else "")
-                    msg = (f"{waiting} is still waiting for a decision" if step == "remind"
-                           else f"{waiting} has waited too long for a decision")
-                    self.notify(conn, entity, msg, role=role, rid=row["id"])
+                    d = next((d for d in self.spec.deadlines if d["entity"] == entity and state in d["in"]
+                              and d.get(step) == role), {})
+                    says = d.get(f"{step}_says") or ("is still waiting" if step == "remind" else "has waited too long")
+                    self.notify(conn, entity, f"{waiting} {says}", role=role, rid=row["id"])
                     self._audit(conn, "system", "timer.fired", entity, t["entity_id"], after={"kind": t["kind"]})
                     fired.append(f"{t['kind']} {row.get('number')}")
                 conn.execute("UPDATE timers SET done_at = now() WHERE id = %s", (t["id"],))

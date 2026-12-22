@@ -39,11 +39,23 @@ TIME_FROM_NOW = re.compile(r"^now \+ (\w+)\((\w+)\)$")
 # A rule's request_approval, and what its title and details may mention as {word}.
 REQUEST_KEYS = {"entity", "state", "unless", "kind", "asked_by", "title", "details"}
 REQUEST_WORDS = {"record", "number", "total", "limit"}
+RECORD_WORDS = {"record", "number", "status"}
 
 
 def fill(text: str, words: dict[str, str]) -> str:
     """Put words in place of their {name}, in one pass, so braces in a word stay as they are."""
     return re.sub(r"\{(\w+)\}", lambda m: words.get(m.group(1), m.group(0)), text)
+
+
+def _check_words(label: str, text, allowed: set[str], problems: list[str]) -> None:
+    """Wording in a spec is text, and may use only these {words}."""
+    if text is None:
+        return
+    if not isinstance(text, str):
+        problems.append(f"{label}: must be text")
+        return
+    for word in sorted(set(re.findall(r"\{(\w+)\}", text)) - allowed):
+        problems.append(f"{label} uses unknown word '{{{word}}}'")
 
 
 class SpecError(Exception):
@@ -152,7 +164,7 @@ class Clock:
 
 @dataclass
 class Spec:
-    template: str
+    template: str                      # every loaded template's name, joined with +
     version: str
     entities: dict[str, dict[str, Field]]
     workflows: dict[str, Workflow]     # entity -> its workflow
@@ -172,6 +184,7 @@ class Spec:
     # Reports the templates ship as code (app/reports.py): {name: {column: a type in REPORT_TYPES,
     # or entity.field to show it like that field}}
     reports: dict[str, dict[str, str]] = field(default_factory=dict)
+    title: str = ""                    # what the screens call the app: the first loaded template's title
     source: str = field(repr=False, default="")
 
     @property
@@ -231,6 +244,7 @@ def _combine(raws: list[dict], problems: list[str]) -> dict:
     out: dict = {"template": "+".join(str(r.get("template", "")) for r in raws),
                  "version": "+".join(str(r.get("version", "")) for r in raws),
                  "entities": {}, "workflows": [], "clocks": [], "rules": [], "roles": {}, "events": [], "forms": {}}
+    out["title"] = next((r["title"] for r in raws if r.get("title")), None)
     for raw in raws:
         for key in ("template", "version", "entities"):
             if key not in raw:
@@ -364,6 +378,7 @@ def _build(raw: dict, problems: list[str]) -> Spec:
         rollups=dict(raw.get("rollups") or {}),
         clocks=_build_clocks(raw.get("clocks") or [], problems),
         reports=_build_reports(raw.get("reports"), problems),
+        title=str(raw.get("title") or raw.get("template", "")),
     )
 
 
@@ -619,14 +634,15 @@ def _check_rollups(spec: Spec, problems: list[str]) -> None:
                             f"on {when.get('entity')}")
 
 
-DEADLINE_KEYS = {"entity", "in", "remind", "after", "escalate", "then"}
+DEADLINE_KEYS = {"entity", "in", "remind", "after", "escalate", "then", "remind_says", "escalate_says"}
 
 
 def _check_deadlines(spec: Spec, problems: list[str]) -> None:
     for i, d in enumerate(spec.deadlines):
         label = f"deadline {i + 1}"
         if not isinstance(d, dict) or set(d) - DEADLINE_KEYS or not {"entity", "in", "remind", "after"} <= set(d):
-            problems.append(f"{label}: takes entity, in, remind, after, and optionally escalate and then")
+            problems.append(f"{label}: takes entity, in, remind, after, and optionally escalate and then, "
+                            "remind_says and escalate_says")
             continue
         wf = spec.workflows.get(d["entity"])
         if wf is None:
@@ -638,6 +654,8 @@ def _check_deadlines(spec: Spec, problems: list[str]) -> None:
         for key in ("remind", "escalate"):
             if key in d and d[key] not in spec.roles:
                 problems.append(f"{label}: {key} names unknown role '{d[key]}'")
+        for key in ("remind_says", "escalate_says"):
+            _check_words(f"{label}: {key}", d.get(key), set(), problems)
         if ("escalate" in d) != ("then" in d):
             problems.append(f"{label}: escalate and then go together")
         for key in ("after", "then"):
@@ -665,6 +683,7 @@ def _check_clocks(spec: Spec, problems: list[str]) -> None:
                 problems.append(f"{where}: the name must be lowercase letters, digits and _")
             if names.count(t.name) > 1:
                 problems.append(f"{where}: the name is used twice")
+            _check_words(f"{where}: says", t.says, {"due"}, problems)
             if t.role not in spec.roles:
                 problems.append(f"{where}: unknown role '{t.role}'")
             if t.before is not None and t.after is not None:
@@ -702,7 +721,7 @@ def _check_one_workflow(spec: Spec, wf: Workflow, problems: list[str]) -> None:
         if m.guard is not None:
             g = m.guard
             if not isinstance(g, dict) or g.get("field") not in fields or len(set(g) & {"at_most", "over"}) != 1 \
-                    or set(g) - {"field", "at_most", "over", "per"}:
+                    or set(g) - {"field", "at_most", "over", "per", "says"}:
                 problems.append(f"move '{m.name}': guard takes a field of {wf.entity} and one of at_most or over")
             elif fields[g["field"]].type not in ("money", "number"):
                 problems.append(f"move '{m.name}': guard field '{g['field']}' must be money or a number")
@@ -710,6 +729,7 @@ def _check_one_workflow(spec: Spec, wf: Workflow, problems: list[str]) -> None:
                 problems.append(f"move '{m.name}': guard 'per' must name a choice field of {wf.entity}")
             else:
                 key = g.get("at_most") or g.get("over")
+                _check_words(f"move '{m.name}': guard says", g.get("says"), {"limit"}, problems)
                 _uses_setting(spec, f"move '{m.name}'", key, "money", problems)
                 if "per" in g:
                     by = spec.settings.get(f"{key}_by_{g['per']}")
@@ -722,6 +742,7 @@ def _check_one_workflow(spec: Spec, wf: Workflow, problems: list[str]) -> None:
             if other is None:
                 problems.append(f"move '{m.name}': unless_open names no workflow entity")
             else:
+                _check_words(f"move '{m.name}': unless_open says", u.get("says"), RECORD_WORDS, problems)
                 for s in u.get("states") or ():
                     if s not in other.states:
                         problems.append(f"move '{m.name}': unless_open names unknown state '{s}'")
@@ -891,16 +912,15 @@ def _check_request_options(spec: Spec, label: str, entity: str, ra: dict, proble
     if "details" in ra and "details" not in fields:
         problems.append(f"{label}: {ra['entity']} has no details field")
     for key in ("title", "details"):
-        for word in sorted(set(re.findall(r"\{(\w+)\}", str(ra.get(key, "")))) - REQUEST_WORDS):
-            problems.append(f"{label}: request_approval {key} uses unknown word '{{{word}}}'")
+        _check_words(f"{label}: request_approval {key}", ra.get(key), REQUEST_WORDS, problems)
 
 
 def _check_status_rule(spec: Spec, label: str, entity: str, when: dict, do: dict, problems: list[str]) -> None:
-    """when: {entity, status}  do: notify_role and/or subject_move (+ note_from)."""
+    """when: {entity, status}  do: notify_role and/or subject_move (+ note, note_from)."""
     wf = spec.workflows.get(entity)
     if wf is None or when["status"] not in wf.states:
         problems.append(f"{label}: status '{when['status']}' is not a state of {entity}")
-    if not do or set(do) - {"notify_role", "subject_move", "note_from"}:
+    if not do or set(do) - {"notify_role", "subject_move", "note", "note_from"}:
         problems.append(f"{label}: a status rule does notify_role and/or subject_move")
     if "notify_role" in do and do["notify_role"] not in spec.roles:
         problems.append(f"{label}: notify_role names unknown role '{do['notify_role']}'")
@@ -909,6 +929,7 @@ def _check_status_rule(spec: Spec, label: str, entity: str, when: dict, do: dict
             problems.append(f"{label}: subject_move '{do['subject_move']}' is not a move")
         if not {"subject_type", "subject_id"} <= set(spec.entities[entity]):
             problems.append(f"{label}: {entity} needs subject_type and subject_id fields")
+    _check_words(f"{label}: note", do.get("note"), RECORD_WORDS, problems)
     if "note_from" in do and do["note_from"] not in spec.entities[entity]:
         problems.append(f"{label}: note_from names unknown field '{do['note_from']}'")
 
@@ -916,6 +937,7 @@ def _check_status_rule(spec: Spec, label: str, entity: str, when: dict, do: dict
 FORM_KINDS = {"create", "list", "signoff", "report"}
 REPORT_TYPES = {"text", "number", "money", "date", "datetime", "bool"}
 SIGNATURE_KEYS = {"field", "set", "at"}
+SIGNOFF_TEXTS = {"record", "none", "ask"}     # the record's label, nothing to sign, what signing means
 
 
 def _check_reports(spec: Spec, problems: list[str]) -> None:
@@ -1025,6 +1047,10 @@ def _check_forms(spec: Spec, problems: list[str]) -> None:
             if form.get("move") not in moves:
                 problems.append(f"{label}: move '{form.get('move')}' is not a move")
             _check_signature(spec, label, form, problems)
+            texts = form.get("texts") or {}
+            if not isinstance(texts, dict) or set(texts) - SIGNOFF_TEXTS \
+                    or not all(isinstance(t, str) for t in texts.values()):
+                problems.append(f"{label}: texts takes {', '.join(sorted(SIGNOFF_TEXTS))}, each a text")
         if kind == "report":
             for r in form.get("reports") or []:
                 if r not in spec.reports:

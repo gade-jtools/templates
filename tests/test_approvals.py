@@ -106,7 +106,7 @@ def test_rejected_cost_puts_the_job_on_hold_and_resuming_asks_again(as_, world):
 
     job = get(as_, "technician1", "work_order", job["id"])
     assert job["status"] == "on_hold"
-    assert req["number"] in job["reason"] and "Replace the laptop instead" in job["reason"]
+    assert job["reason"] == f"Cost approval {req['number']} was rejected: Replace the laptop instead"
     with db() as c:
         told = c.execute("SELECT to_role FROM notifications WHERE entity = 'approval_request' AND entity_id = %s "
                          "ORDER BY id", (req["id"],)).fetchall()

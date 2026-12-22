@@ -2,6 +2,7 @@
 # Loads together with work_orders.yaml: Work orders raises a request here when a job
 # goes over its cost limit, and a rejection puts the job on hold.
 template: approvals
+title: Approvals
 version: 1.0
 
 entities:
@@ -42,9 +43,11 @@ workflow:
   initial: submitted
   moves:
     - { name: approve_request, label: Approve, from: submitted, to: approved, who: approver, not_by: requester,
-        guard: { field: amount, at_most: approval_level1_limit, per: kind } }
+        guard: { field: amount, at_most: approval_level1_limit, per: kind,
+                 says: "over {limit}: a manager must approve it too; send it on instead" } }
     - { name: send_up, label: Approve and send to a manager, from: submitted, to: level_2, who: approver,
-        not_by: requester, guard: { field: amount, over: approval_level1_limit, per: kind } }
+        not_by: requester, guard: { field: amount, over: approval_level1_limit, per: kind,
+                                      says: "within {limit}: approve it here" } }
     - { name: approve_level2, label: Approve, from: level_2, to: approved, who: manager, not_by: requester }
     - { name: return_request, label: Return, from: submitted, to: returned, who: approver, not_by: requester,
         needs: [decision_note] }
@@ -58,8 +61,10 @@ workflow:
 # remind the people who decide it, then tell managers. Leaving the step cancels both.
 deadlines:
   - { entity: approval_request, in: [submitted], remind: approver, after: approval_remind_after_minutes,
-      escalate: manager, then: approval_escalate_after_minutes }
-  - { entity: approval_request, in: [level_2], remind: manager, after: approval_remind_after_minutes }
+      escalate: manager, then: approval_escalate_after_minutes,
+      remind_says: is still waiting for a decision, escalate_says: has waited too long for a decision }
+  - { entity: approval_request, in: [level_2], remind: manager, after: approval_remind_after_minutes,
+      remind_says: is still waiting for a decision }
 
 # Per-tenant settings; change them with scripts.tenant_settings <tenant> --set NAME=VALUE.
 settings:

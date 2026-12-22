@@ -42,9 +42,9 @@ def me(caller: Caller = CallerDep) -> dict:
 
 @app.get("/api/config")
 def public_config() -> dict:
-    """Where the screens send people to sign in. Public: it holds no secrets."""
+    """The app's name, and where the screens send people to sign in. Public: it holds no secrets."""
     from .config import settings
-    return {"keycloak_url": settings.keycloak_url, "client_id": settings.client_id}
+    return {"name": SPEC.title, "keycloak_url": settings.keycloak_url, "client_id": settings.client_id}
 
 
 @app.get("/api/notifications")

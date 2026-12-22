@@ -46,6 +46,8 @@ def test_a_new_request_gets_a_reminder_and_an_escalation(as_, world):
     assert len(fired) == 2
     assert [(t["to_role"], "still waiting" in t["message"]) for t in told] == [("approver", True), ("manager", False)]
     assert all("300.00" in t["message"] for t in told)
+    assert told[0]["message"].endswith("(300.00) is still waiting for a decision")
+    assert told[1]["message"].endswith("(300.00) has waited too long for a decision")
 
 
 def test_deciding_cancels_the_deadlines(as_, world):

@@ -13,13 +13,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 
 import psycopg
 from psycopg import sql
 from psycopg.types.json import Jsonb
 
-from .spec import Field, Spec
+from .spec import Field, Spec, child_ref
 
 PLATFORM_TABLES = {
     "audit_log", "spec_versions", "tenant_config", "timers", "notifications", "notification_reads",
@@ -77,7 +78,8 @@ class SchemaRefused(Exception):
 @dataclass
 class Step:
     says: str
-    stmt: sql.Composable
+    stmt: sql.Composable | None
+    run: Callable[[psycopg.Connection], None] | None = None     # instead of stmt, for work SQL alone cannot do
 
 
 def _pg_type(f: Field) -> tuple[str, str]:
@@ -246,6 +248,16 @@ def plan(conn: psycopg.Connection, spec: Spec) -> list[Step]:
                         sql.Identifier(table), sql.Identifier(name), sql.Identifier(f.name),
                         sql.Identifier(f.to))))
 
+    # Totals find a record's children by their link to it; without an index each one reads the whole table.
+    links = {(t["from"], child_ref(spec, t["from"], parent))
+             for parent, totals in spec.rollups.items() for terms in totals.values() for t in terms}
+    for child, ref in sorted(links):
+        name = f"ix_{child}_{ref}"
+        r = conn.execute("SELECT to_regclass(%s) AS t", (f'public."{name}"',)).fetchone()
+        if (r["t"] if isinstance(r, dict) else r[0]) is None:
+            steps.append(Step(f"index {child}.{ref}", sql.SQL("CREATE INDEX {} ON {} ({})").format(
+                sql.Identifier(name), sql.Identifier(child), sql.Identifier(ref))))
+
     # Settings the templates declare and the tenant doesn't have yet, at their defaults.
     # Values a tenant already has are never touched here.
     from .spec import setting_defaults
@@ -262,7 +274,34 @@ def plan(conn: psycopg.Connection, spec: Spec) -> list[Step]:
 
     if problems:
         raise SchemaRefused(problems)
+    steps += _formula_steps(conn, spec, existing_tables=set(_existing(conn)))
     return steps
+
+
+def _formula_steps(conn: psycopg.Connection, spec: Spec, existing_tables: set[str]) -> list[Step]:
+    """When the spec has changed, records already there get their calculated fields worked out again."""
+    tables = [t for t in dict.fromkeys(e for e, _ in spec.calculated) if t in existing_tables and _has_rows(conn, t)]
+    if not tables or _last_digest(conn, spec) == spec.digest:
+        return []
+
+    def run(c: psycopg.Connection) -> None:
+        from .engine import Engine, MoveRefused
+        try:
+            Engine(spec).recalculate_all(c)
+        except MoveRefused as e:
+            raise SchemaRefused([e.detail]) from None
+    names = ", ".join(f"{e}.{n}" for e, n in spec.calculated if e in tables)
+    return [Step(f"work out {names} on every record", None, run)]
+
+
+def _last_digest(conn: psycopg.Connection, spec: Spec) -> str | None:
+    """The version of this spec last applied to the tenant, if any."""
+    r = conn.execute("SELECT to_regclass('public.spec_versions') AS t").fetchone()
+    if (r["t"] if isinstance(r, dict) else r[0]) is None:
+        return None
+    r = conn.execute("SELECT digest FROM spec_versions WHERE template = %s ORDER BY id DESC LIMIT 1",
+                     (spec.template,)).fetchone()
+    return (r["digest"] if isinstance(r, dict) else r[0]) if r else None
 
 
 def apply(conn: psycopg.Connection, spec: Spec, actor: str = "system") -> list[Step]:
@@ -271,13 +310,11 @@ def apply(conn: psycopg.Connection, spec: Spec, actor: str = "system") -> list[S
         conn.execute(SPEC_VERSIONS_DDL)
         steps = plan(conn, spec)
         for step in steps:
-            conn.execute(step.stmt)
-        last = conn.execute(
-            "SELECT digest FROM spec_versions WHERE template = %s ORDER BY id DESC LIMIT 1",
-            (spec.template,),
-        ).fetchone()
-        last_digest = (last["digest"] if isinstance(last, dict) else last[0]) if last else None
-        if last_digest != spec.digest:
+            if step.run:
+                step.run(conn)
+            else:
+                conn.execute(step.stmt)
+        if _last_digest(conn, spec) != spec.digest:
             conn.execute(
                 "INSERT INTO spec_versions (template, version, digest, source) VALUES (%s, %s, %s, %s)",
                 (spec.template, spec.version, spec.digest, spec.source),

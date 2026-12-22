@@ -326,7 +326,7 @@ async function screenDetail(form, id) {
   const grid = h("div", { class: "detail" });
   for (const child of form.children || []) {
     const ref = Object.entries(fieldsOf(child)).find(([, f]) => f.type === "ref" && f.to === entity)[0];
-    const shown = Object.keys(fieldsOf(child)).filter(n => n !== ref && !fieldsOf(child)[n].computed);
+    const shown = Object.keys(fieldsOf(child)).filter(n => n !== ref && (!fieldsOf(child)[n].computed || fieldsOf(child)[n].formula));
     const listed = await table({ entity: child, columns: shown, filter: { [ref]: id } });
     const err = h("p", { class: "error", role: "alert" });
     const mayAdd = SPEC.entities[child].can_create && !form.own, defaults = {};
@@ -337,7 +337,7 @@ async function screenDetail(form, id) {
       const mine = await api(`/${f.to}?${person}=${encodeURIComponent(SPEC.user_id)}`).catch(() => ({ items: [] }));
       if (mine.items[0]) defaults[n] = mine.items[0].id;
     }
-    const add = mayAdd && h("form", { class: "inline" }, await fieldset(child, shown, defaults), err,
+    const add = mayAdd && h("form", { class: "inline" }, await fieldset(child, shown.filter(n => !fieldsOf(child)[n].computed), defaults), err,
       h("div", { class: "actions" }, h("button", { class: "primary", type: "submit" }, `Add ${human(child).toLowerCase()}`)));
     if (add) add.addEventListener("submit", async ev => {
       ev.preventDefault(); err.textContent = "";

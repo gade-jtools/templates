@@ -3,14 +3,6 @@
 It runs as its own server, started with SPEC_PATHS, on its own tenant (visitor-test), so
 the app under test elsewhere and its tenants never see it.
 """
-import json
-import os
-import socket
-import subprocess
-import sys
-import time
-
-import httpx
 import psycopg
 import pytest
 from psycopg.rows import dict_row
@@ -20,12 +12,12 @@ from kernel.config import settings
 from kernel.engine import Engine
 from kernel.main import SPEC
 
-from .conftest import CREDS, ROOT, _stack_up
+from .conftest import ROOT
+from .served import served
 
 FOLDER = ROOT / "examples/visitor_log"
 TENANT, DB = "visitor-test", "tenant_visitor_test"
 USERS = {"host1": "host", "host2": "host", "reception1": "reception"}
-ENV = {**os.environ, "SPEC_PATHS": str(FOLDER / "template.yaml")}
 VISIT = {"visitor": "Ada Lovelace", "company": "Analytical Engines", "expected_at": "2026-12-22T10:00:00+00:00"}
 
 
@@ -36,48 +28,8 @@ def db():
 @pytest.fixture(scope="module")
 def call():
     """call(user, method, path, json) against the visitor log's own server."""
-    if not _stack_up():
-        pytest.skip("local stack not running (docker compose up -d)")
-
-    def run(*args):
-        subprocess.run([sys.executable, "-m", *args], cwd=ROOT, env=ENV, check=True, capture_output=True)
-    run("scripts.create_tenant", TENANT, "Visitor log test tenant")
-    run("scripts.apply_spec", TENANT)
-    with db() as c:
-        c.execute("TRUNCATE visit, timers, notifications, email_outbox CASCADE")
-    have = json.loads(CREDS.read_text()).get(TENANT, {}) if CREDS.exists() else {}
-    for username, role in USERS.items():
-        if username not in have:
-            run("scripts.dev_user", TENANT, username, role)
-    passwords = json.loads(CREDS.read_text())[TENANT]
-
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-    server = subprocess.Popen([sys.executable, "-m", "uvicorn", "kernel.main:app", "--port", str(port)],
-                              cwd=ROOT, env=ENV, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    try:
-        base = f"http://127.0.0.1:{port}"
-        for _ in range(100):
-            try:
-                if httpx.get(f"{base}/health").status_code == 200:
-                    break
-            except httpx.HTTPError:
-                time.sleep(0.1)
-        else:
-            pytest.fail("the visitor log's server did not start")
-        tokens = {u: httpx.post(
-            f"{settings.keycloak_url}/realms/t-{TENANT}/protocol/openid-connect/token",
-            data={"grant_type": "password", "client_id": settings.client_id, "username": u,
-                  "password": passwords[u]["password"]}).raise_for_status().json()["access_token"] for u in USERS}
-
-        def request(user, method, path, body=None):
-            return httpx.request(method, f"{base}/api{path}", json=body,
-                                 headers={"Authorization": f"Bearer {tokens[user]}"})
+    with served(TENANT, "Visitor log test tenant", FOLDER / "template.yaml", USERS, ["visit"]) as request:
         yield request
-    finally:
-        server.terminate()
-        server.wait(timeout=10)
 
 
 def expect(call, user="host1"):

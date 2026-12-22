@@ -13,6 +13,13 @@ Move checks beyond role and state, declared on the move in the spec:
 - unless_open: refused while a linked record of another workflow is in given states
   (a job cannot be completed while its cost approval is pending)
 
+- check: formulas that must hold, each with the message to show when it does not
+
+Formulas (kernel/formula.py): calculated fields are stored, and worked out again in the same
+transaction whenever something they use changes, up through the totals of parent records. A rule's
+`if` is a condition on the record at the moment the rule would act. A settings change is taken up
+the next time each record changes.
+
 Deadlines (the spec's `deadlines`): a record that reaches a listed state gets a reminder to one
 role after some working time, and optionally an escalation to another later; leaving the state
 cancels them. Approval requests use these.
@@ -26,11 +33,15 @@ from __future__ import annotations
 import datetime as dt
 import uuid
 from dataclasses import dataclass, field
+from decimal import Decimal
+from itertools import groupby
+from typing import NamedTuple
 
 from psycopg import sql
 from psycopg.types.json import Jsonb
 
 from . import spec as spec_mod
+from .formula import Context, Formula, FormulaFailed
 from .spec import Move, Spec
 from .worktime import Calendar
 
@@ -41,6 +52,13 @@ class MoveRefused(Exception):
     def __init__(self, status: int, detail: str, missing: list[str] | None = None):
         super().__init__(detail)
         self.status, self.detail, self.missing = status, detail, missing or []
+
+
+class Blocked(NamedTuple):
+    """Why a move may not be made now. `clears`: the record can change so that it may, so say why on screen."""
+    status: int
+    why: str
+    clears: bool = False
 
 
 @dataclass
@@ -70,6 +88,19 @@ class Engine:
                 if f.type == "ref" and f.to in spec.workflows:
                     self.children[e] = (name, f.to)
                     break
+        # entity -> its calculated fields, in the order they are worked out
+        self.calculated: dict[str, list[tuple[str, Formula]]] = {}
+        # child entity -> (parent entity, the child's ref to it) where a parent's formula uses a total of them
+        self.totalled_by: dict[str, set[tuple[str, str]]] = {}
+        self.names = {e: spec_mod.formula_names(spec, e) for e in spec.entities} if spec.formulas else {}
+        for e, name in spec.calculated:
+            f = spec_mod.field_formula(spec, e, name)
+            self.calculated.setdefault(e, []).append((name, f))
+            for child, _ in spec_mod.formula_inputs(spec, e, f, self.names[e]):
+                ref = spec_mod.child_ref(spec, child, e)
+                if any(self.names[e][n].source == "rollup" and any(t["from"] == child for t in spec.rollups[e][n])
+                       for n in f.names):
+                    self.totalled_by.setdefault(child, set()).add((e, ref))
 
     def _idle(self, entity: str) -> frozenset[str]:
         """States in which nobody is working on the record: its clock is paused or stopped."""
@@ -125,6 +156,8 @@ class Engine:
             return v.isoformat()
         if isinstance(v, uuid.UUID):
             return str(v)
+        if isinstance(v, Decimal):
+            return int(v) if v == v.to_integral_value() else float(v)
         return v
 
     def _label(self, entity: str, row: dict) -> str:
@@ -137,35 +170,150 @@ class Engine:
         """What a spec's wording may say about a record with a workflow (spec.RECORD_WORDS)."""
         return {"record": self._label(entity, row), "number": row.get("number") or "", "status": row["status"].replace("_", " ")}
 
+    # -- formulas ---------------------------------------------------------
+
+    def _context(self, conn, entity: str, row: dict, cfg: dict) -> Context:
+        """What this record's formulas see. Fields are read from `row` each time, so a field worked
+        out into it is seen by the next formula; totals and settings are read once, if used."""
+        names, known = self.names[entity], {}
+
+        def get(n: str):
+            name = names[n]
+            if name.source == "field":
+                v = row.get(n)
+                if v == "" or isinstance(v, Decimal) and not v.is_finite():
+                    return None
+                return Decimal(v) / 100 if name.kind == "money" and v is not None else v
+            if n not in known:
+                if name.source == "rollup":
+                    total = Decimal(self._total(conn, entity, row["id"], n))
+                    known[n] = Decimal(int(round(total))) / 100 if name.kind == "money" else total
+                else:
+                    v = cfg[n] if cfg.get(n) is not None else spec_mod.setting_defaults(self.spec)[n]
+                    if name.kind == "money":
+                        v = {k: Decimal(x) / 100 for k, x in v.items()} if isinstance(v, dict) else Decimal(v) / 100
+                    known[n] = v
+            return known[n]
+        return Context(get, now(), self.calendar(cfg))
+
+    def _calculate(self, conn, entity: str, row: dict, cfg: dict, only: set[str] | None = None) -> dict:
+        """The record's calculated fields, worked out from `row`; nothing is stored."""
+        row = dict(row)
+        ctx, out = self._context(conn, entity, row, cfg), {}
+        for name, f in self.calculated.get(entity, ()):
+            if only is None or name in only:
+                try:
+                    row[name] = out[name] = f.stored(ctx)
+                except FormulaFailed:
+                    raise MoveRefused(422, f"{name.replace('_', ' ')} of {self._label(entity, row)} cannot be worked "
+                                           "out: the values are out of range") from None
+        return out
+
+    def _holds(self, conn, entity: str, row: dict, cfg: dict, text) -> bool:
+        try:
+            return spec_mod.condition(self.spec, entity, text).holds(self._context(conn, entity, row, cfg))
+        except FormulaFailed:
+            raise MoveRefused(422, f"a condition on {self._label(entity, row)} cannot be worked out: "
+                                   "the values are out of range") from None
+
+    def _recalculate(self, conn, entity: str, rid, cfg: dict, only: set[str] | None = None,
+                     quiet: bool = False) -> set[str]:
+        """Store the record's calculated fields again; returns those that changed. They are not an
+        edit of the record, so its version and who last changed it stay as they were."""
+        if entity not in self.calculated:
+            return set()
+        # Locked before the totals are read: two parts added at once must both be counted. This lock,
+        # unlike FOR UPDATE, does not wait for other records that are being linked to this one.
+        row = conn.execute(sql.SQL("SELECT * FROM {} WHERE id = %s FOR NO KEY UPDATE").format(
+            sql.Identifier(entity)), (rid,)).fetchone()
+        new = {k: v for k, v in self._calculate(conn, entity, row, cfg, only).items() if v != row[k]}
+        if new:
+            conn.execute(sql.SQL("UPDATE {} SET {} WHERE id = %s").format(sql.Identifier(entity), sql.SQL(", ").join(
+                sql.SQL("{} = %s").format(sql.Identifier(k)) for k in new)), (*new.values(), rid))
+            told = [k for k in new if not quiet or row[k] is not None]
+            if told:
+                self._audit(conn, "system", "formula.applied", entity, rid, before={k: self._j(row[k]) for k in told},
+                            after={k: self._j(new[k]) for k in told})
+        return set(new)
+
+    def refresh(self, conn, entity: str, rid, cfg: dict | None = None, before: dict | None = None,
+                effects: Effects | None = None, depth: int = 0) -> set[str]:
+        """Work out a changed record's formulas, then those of every record that totals it.
+        `before` is the record as it was, so a parent it has left is worked out too. With `effects`,
+        the parents' rules on what changed run as well. Returns this record's changed fields."""
+        cfg = cfg if cfg is not None else self.config(conn)
+        changed = self._recalculate(conn, entity, rid, cfg)
+        self._refresh_parents(conn, entity, rid, cfg, before, effects, depth)
+        return changed
+
+    def _refresh_parents(self, conn, entity: str, rid, cfg: dict, before, effects, depth: int) -> None:
+        if entity not in self.totalled_by:
+            return
+        row = self._row(conn, entity, rid)
+        for parent, ref in sorted(self.totalled_by[entity]):
+            for pid in sorted({row[ref], (before or row).get(ref)} - {None}):
+                changed = self._recalculate(conn, parent, pid, cfg)
+                if not changed:
+                    continue
+                self._refresh_parents(conn, parent, pid, cfg, None, effects, depth)
+                if effects is not None:
+                    self._field_rules(conn, parent, pid, changed, False, cfg, effects, depth)
+                    if parent in self.children:
+                        up, over = self.children[parent]
+                        top = self._row(conn, parent, pid)[up]
+                        if top is not None:
+                            self._cost_rules(conn, over, top, cfg, effects, depth)
+
+    def recalculate_all(self, conn) -> int:
+        """Work out every record's formulas, as when a spec adds or changes one. Returns how many
+        values changed. Runs no rules; values that were empty before are not put in the audit log."""
+        cfg, n = self.config(conn), 0
+        # In the order they depend on each other, so a total is only read once what it adds up is right.
+        for entity, group in groupby(self.spec.calculated, key=lambda c: c[0]):
+            only = {name for _, name in group}
+            for r in conn.execute(sql.SQL("SELECT id FROM {} ORDER BY id").format(sql.Identifier(entity))).fetchall():
+                n += len(self._recalculate(conn, entity, r["id"], cfg, only, quiet=True))
+        return n
+
     # -- rules ------------------------------------------------------------
 
     def after_change(self, conn, entity: str, rid, changed: set[str], created: bool = False,
-                     effects: Effects | None = None, depth: int = 0) -> Effects:
-        """Run the rules a change to `entity` triggers. Called inside the change's transaction."""
+                     effects: Effects | None = None, depth: int = 0, before: dict | None = None) -> Effects:
+        """Work out what depends on a change to `entity` and run the rules it triggers. Called inside
+        the change's transaction; `before` is the record as it was, if it was changed by a person."""
         effects = effects or Effects()
         if depth > MAX_RULE_DEPTH:
             raise RuntimeError("rules ran too deep; the spec checks should have caught a loop")
         cfg = self.config(conn)
+        changed = changed | self.refresh(conn, entity, rid, cfg, before, effects, depth)
 
         # A change to a child (a part, a time entry) is a cost change on its parent.
         if entity in self.children:
             ref, parent_entity = self.children[entity]
             child = self._row(conn, entity, rid)
-            if child and child[ref] is not None:
-                self._cost_rules(conn, parent_entity, child[ref], cfg, effects, depth)
+            if child:
+                # Moved to another parent: that is a cost change on the one it left too.
+                for pid in sorted({child[ref], (before or child).get(ref)} - {None}):
+                    self._cost_rules(conn, parent_entity, pid, cfg, effects, depth)
             return effects
 
         if created and entity in self.spec.workflows:
             initial = self.spec.workflows[entity].initial
             self._status_rules(conn, entity, rid, initial, effects, depth)
             self._deadlines(conn, entity, rid, initial, cfg, effects)
+        self._field_rules(conn, entity, rid, changed, created, cfg, effects, depth)
+        return effects
 
+    def _field_rules(self, conn, entity: str, rid, changed: set[str], created: bool, cfg: dict,
+                     effects: Effects, depth: int) -> None:
         for rule, when, do in self._rules(entity, "field"):
             trigger = when["field"]
             # On create every field counts as set; on update only the fields that changed.
             if not created and trigger not in changed:
                 continue
             row = self._row(conn, entity, rid)
+            if "if" in when and not self._holds(conn, entity, row, cfg, when["if"]):
+                continue
             target, expr = do.get("set"), str(do.get("to", ""))
             m = spec_mod.TIME_FROM_NOW.match(expr)
             if target and m:
@@ -183,10 +331,12 @@ class Engine:
                     if clock and target == clock.field:
                         self.schedule(conn, entity, rid, cfg, effects)
                     self.after_change(conn, entity, rid, {target}, effects=effects, depth=depth + 1)
-        return effects
 
     def rollup(self, conn, entity: str, rid, name: str) -> int:
         """A total the spec declares over child records (rollups:), rounded to whole units."""
+        return int(round(self._total(conn, entity, rid, name)))
+
+    def _total(self, conn, entity: str, rid, name: str):
         total = 0
         for term in self.spec.rollups.get(entity, {}).get(name, []):
             child = term["from"]
@@ -198,7 +348,7 @@ class Engine:
                 sql.SQL(" * ").join(factors), sql.Identifier(child),
                 sql.Identifier(spec_mod.child_ref(self.spec, child, entity)))
             total += conn.execute(q, (rid,)).fetchone()["c"]
-        return int(round(total))
+        return total
 
     def cost(self, conn, entity: str, rid) -> int:
         """The entity's `cost` rollup, in minor units."""
@@ -208,14 +358,17 @@ class Engine:
         for rule, when, do in self._rules(entity, "cost"):
             limit = int(cfg.get(when["cost"]["over"], 0))   # the spec check makes `over` a declared setting
             total = self.cost(conn, entity, rid)
-            over = total > limit
             row = self._row(conn, entity, rid)
+            over = total > limit and ("if" not in when or self._holds(conn, entity, row, cfg, when["if"]))
             if do.get("flag") and row[do["flag"]] != over:
                 self._system_set(conn, entity, rid, {do["flag"]: over})
                 self._audit(conn, "system", "rule.applied", entity, rid,
                             before={do["flag"]: row[do["flag"]]},
                             after={do["flag"]: over, "cost": total, "limit": limit, "rule": rule.get("name")})
                 effects.rules.append(rule.get("name", "rule"))
+                worked_out = self.refresh(conn, entity, rid, cfg, effects=effects, depth=depth)
+                if worked_out:
+                    self._field_rules(conn, entity, rid, worked_out, False, cfg, effects, depth)
             if over and do.get("request_approval"):
                 self._request_approval(conn, entity, row, total, limit, rule, effects, depth)
 
@@ -257,6 +410,7 @@ class Engine:
         self._audit(conn, "system", "approval.requested", entity, row["id"],
                     after={"request": new.get("number"), "amount": total, "limit": limit})
         effects.rules.append(f"{rule.get('name', 'rule')}: {new.get('number') or target}")
+        self.refresh(conn, target, new["id"], effects=effects, depth=depth + 1)
         self._status_rules(conn, target, new["id"], values["status"], effects, depth + 1)
         self._deadlines(conn, target, new["id"], values["status"], self.config(conn), effects)
 
@@ -268,6 +422,8 @@ class Engine:
             if when["status"] != status:
                 continue
             row = self._row(conn, entity, rid)
+            if "if" in when and not self._holds(conn, entity, row, self.config(conn), when["if"]):
+                continue
             name = rule.get("name", "rule")
             if do.get("notify_role"):
                 extra = f" for {row['subject_label']}" if row.get("subject_label") else ""
@@ -299,14 +455,19 @@ class Engine:
         if text_needs:
             text = spec_mod.fill(do.get("note") or "{record} is {status}", self._words(entity, row))
             values[text_needs[0]] = text + (f": {note}" if note else "")
+        why = self._failed_check(conn, m, {**subject, **values}, self.config(conn), m.checks)
+        if why:
+            self._audit(conn, "system", "rule.skipped", subject_entity, sid,
+                        after={"rule": name, "move": m.name, "why": why})
+            return
         self._apply_move(conn, "system", m, subject, values, effects, depth + 1)
 
     # -- moves ------------------------------------------------------------
 
-    def check_move(self, m: Move, row: dict, actor: str, cfg: dict, conn=None) -> tuple[int, str] | None:
+    def check_move(self, m: Move, row: dict, actor: str, cfg: dict, conn=None) -> Blocked | None:
         """Why this move may not be made on this record now, beyond role and state; None if it may."""
         if m.not_by and row.get(m.not_by) is not None and str(row[m.not_by]) == actor:
-            return 403, f"you may not {m.label.lower() if m.label else m.name} your own {m.entity.replace('_', ' ')}"
+            return Blocked(403, f"you may not {m.label.lower() if m.label else m.name} your own {m.entity.replace('_', ' ')}")
         if m.guard:
             value = row.get(m.guard["field"]) or 0
             key = m.guard.get("at_most") or m.guard.get("over")
@@ -316,14 +477,41 @@ class Engine:
                 limit = int((cfg.get(f"{key}_by_{per}") or {}).get(row.get(per), limit))
             if ("at_most" in m.guard and value > limit) or ("over" in m.guard and value <= limit):
                 default = "over {limit}" if "at_most" in m.guard else "within {limit}"
-                return 409, spec_mod.fill(m.guard.get("says") or default, {"limit": money(limit)})
+                return Blocked(409, spec_mod.fill(m.guard.get("says") or default, {"limit": money(limit)}))
         if m.unless_open and conn is not None:
             u = m.unless_open
             pending = conn.execute(sql.SQL("SELECT * FROM {} WHERE subject_type = %s AND subject_id = %s "
                                            "AND status = ANY(%s) LIMIT 1").format(sql.Identifier(u["entity"])),
                                    (m.entity, str(row["id"]), list(u.get("states") or ()))).fetchone()
             if pending:
-                return 409, spec_mod.fill(u.get("says") or "waiting for {number} ({status})", self._words(u["entity"], pending))
+                return Blocked(409, spec_mod.fill(u.get("says") or "waiting for {number} ({status})",
+                                                  self._words(u["entity"], pending)), True)
+        if m.checks and conn is not None:
+            why = self._failed_check(conn, m, row, cfg, [c for c in m.checks if not self._asks(m, c)])
+            if why:
+                return Blocked(409, why, True)
+        return None
+
+    def _asks(self, m: Move, check: dict) -> bool:
+        """Whether a check depends on something the move itself fills in, so must wait for it."""
+        behind = {name: f.names for name, f in self.calculated.get(m.entity, ())}
+        todo, seen = [spec_mod.condition(self.spec, m.entity, check["formula"]).names], set()
+        while todo:
+            for n in todo.pop() - seen:
+                seen.add(n)
+                if n in m.needs:
+                    return True
+                todo.append(behind.get(n, frozenset()))
+        return False
+
+    def _failed_check(self, conn, m: Move, row: dict, cfg: dict, checks) -> str | None:
+        """The message of the first check that does not hold for `row`, which may hold values not yet stored."""
+        if not checks:
+            return None
+        row = {**row, **self._calculate(conn, m.entity, row, cfg)}
+        for c in checks:
+            if not self._holds(conn, m.entity, row, cfg, c["formula"]):
+                return spec_mod.fill(c["says"], self._words(m.entity, row))
         return None
 
     def move(self, conn, actor: str, roles: frozenset[str], granted: set[str], entity: str,
@@ -348,7 +536,7 @@ class Engine:
             raise MoveRefused(422, f"{m.name} does not take: {', '.join(sorted(extra))}")
         blocked = self.check_move(m, row, actor, self.config(conn), conn)
         if blocked:
-            raise MoveRefused(*blocked)
+            raise MoveRefused(blocked.status, blocked.why)
         effects = Effects()
         return self._apply_move(conn, actor, m, row, values, effects, 0), effects
 
@@ -370,6 +558,10 @@ class Engine:
                     missing.append(need)
         if missing:
             raise MoveRefused(422, f"{m.name} needs: {', '.join(missing)}", missing)
+        cfg = self.config(conn)
+        why = self._failed_check(conn, m, merged, cfg, [c for c in m.checks if self._asks(m, c)])
+        if why:
+            raise MoveRefused(422, why)
 
         sets = {"status": m.dst, **values}
         assign = sql.SQL(", ").join(sql.SQL("{} = %s").format(sql.Identifier(k)) for k in sets)
@@ -380,12 +572,11 @@ class Engine:
                     before={"status": m.src, **{k: self._j(row[k]) for k in values}},
                     after={"status": m.dst, "move": m.name, **{k: self._j(v) for k, v in values.items()}})
 
-        cfg = self.config(conn)
         if entity in self.spec.clocks:
             self._clock(conn, entity, rid, m.src, m.dst, cfg, effects)
         self._deadlines(conn, entity, rid, m.dst, cfg, effects)
-        if values:
-            self.after_change(conn, entity, rid, set(values), effects=effects, depth=depth)
+        if values or entity in self.calculated:
+            self.after_change(conn, entity, rid, set(values), effects=effects, depth=depth, before=row)
         self._status_rules(conn, entity, rid, m.dst, effects, depth)
         # Back at work (resumed after a rejected cost approval, say): over the limit asks again.
         self._cost_rules(conn, entity, rid, cfg, effects, depth)

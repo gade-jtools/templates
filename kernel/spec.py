@@ -11,6 +11,7 @@ Checks:
 - every state can be reached from the initial state
 - roles name only entities, scopes and moves that exist
 - rules name fields that exist, and no rule can trigger itself in a loop
+- formulas (kernel/formula.py) use names that exist, mix no kinds and never depend on themselves
 - screens name roles, entities, fields, moves and reports that exist
 """
 from __future__ import annotations
@@ -21,6 +22,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import yaml
+
+from . import formula
 
 FIELD_TYPES = {
     "text", "long_text", "number", "money", "date", "datetime", "bool",
@@ -79,6 +82,7 @@ class Field:
     differs_from: str | None = None    # must not equal that field (no standing in for yourself)
     not_before: str | None = None      # a date that may not be before that one
     internal: tuple[str, ...] = ()     # choices only the system sets, e.g. work_order_cost
+    formula: str | None = None         # worked out from other values; such a field is always computed
 
 
 @dataclass(frozen=True)
@@ -92,7 +96,7 @@ class StandIns:
     until: str
 
 
-MOVE_KEYS = {"name", "from", "to", "who", "needs", "label", "not_by", "guard", "unless_open"}
+MOVE_KEYS = {"name", "from", "to", "who", "needs", "label", "not_by", "guard", "unless_open", "check"}
 
 
 @dataclass(frozen=True)
@@ -106,6 +110,7 @@ class Move:
     not_by: str | None = None          # a user field: that person may not make this move
     guard: dict | None = None          # {field, at_most|over: tenant setting, per?: choice field}: only when it holds
     unless_open: dict | None = None    # {entity, states}: refused while a linked record is in those states
+    checks: tuple[dict, ...] = ()      # [{formula, says}]: refused, saying so, unless every formula holds
     entity: str = ""                   # the workflow's entity, filled in when built
 
 
@@ -186,6 +191,10 @@ class Spec:
     reports: dict[str, dict[str, str]] = field(default_factory=dict)
     # How a report is drawn above its table: {name: {kind: bar or line, by: column, value: column}}
     charts: dict[str, dict[str, str]] = field(default_factory=dict)
+    # Every formula, ready to use, by entity, the kind it gives and its text; see field_formula and condition
+    formulas: dict[tuple[str, str, str], formula.Formula] = field(default_factory=dict)
+    # Calculated fields as (entity, field), each after everything it is worked out from
+    calculated: list[tuple[str, str]] = field(default_factory=list)
     title: str = ""                    # what the screens call the app: the first loaded template's title
     source: str = field(repr=False, default="")
 
@@ -322,7 +331,7 @@ def _build(raw: dict, problems: list[str]) -> Spec:
                 problems.append(f"field '{where}' needs a type")
                 continue
             unknown = set(fdef) - {"type", "required", "unique", "computed", "default", "of", "to", "prefix",
-                                   "self", "differs_from", "not_before", "internal"}
+                                   "self", "differs_from", "not_before", "internal", "formula"}
             if unknown:
                 problems.append(f"field '{where}' has unknown keys: {', '.join(sorted(unknown))}")
             entities[ename][fname] = Field(
@@ -330,7 +339,7 @@ def _build(raw: dict, problems: list[str]) -> Spec:
                 type=fdef["type"],
                 required=bool(fdef.get("required", False)),
                 unique=bool(fdef.get("unique", False)),
-                computed=bool(fdef.get("computed", False)),
+                computed=bool(fdef.get("computed", False)) or fdef.get("formula") is not None,
                 default=fdef.get("default"),
                 of=tuple(fdef.get("of") or ()),
                 to=fdef.get("to"),
@@ -339,6 +348,7 @@ def _build(raw: dict, problems: list[str]) -> Spec:
                 differs_from=fdef.get("differs_from"),
                 not_before=fdef.get("not_before"),
                 internal=tuple(fdef.get("internal") or ()),
+                formula=None if fdef.get("formula") is None else str(fdef["formula"]),
             )
 
     workflows: dict[str, Workflow] = {}
@@ -355,7 +365,8 @@ def _build(raw: dict, problems: list[str]) -> Spec:
                 problems.append(f"move '{m['name']}' has unknown keys: {', '.join(sorted(unknown))}")
             moves.append(Move(m["name"], m["from"], m["to"], m["who"], tuple(m.get("needs") or ()),
                               label=m.get("label"), not_by=m.get("not_by"), guard=m.get("guard"),
-                              unless_open=m.get("unless_open"), entity=entity))
+                              unless_open=m.get("unless_open"), entity=entity,
+                              checks=_build_checks(m, problems)))
         if entity in workflows:
             problems.append(f"entity '{entity}' has two workflows")
         workflows[entity] = Workflow(
@@ -438,6 +449,17 @@ def _build_settings(d, problems: list[str]) -> dict[str, Setting]:
     return out
 
 
+def _build_checks(m: dict, problems: list[str]) -> tuple[dict, ...]:
+    """A move's `check`: one {formula, says}, or a list of them."""
+    d = m.get("check")
+    items = d if isinstance(d, list) else [] if d is None else [d]
+    for c in items:
+        if not isinstance(c, dict) or set(c) != {"formula", "says"}:
+            problems.append(f"move '{m['name']}': check takes formula and says")
+            return ()
+    return tuple(items)
+
+
 def _build_stand_ins(d, problems: list[str]) -> StandIns | None:
     if not d:
         return None
@@ -459,6 +481,7 @@ def _check(spec: Spec, problems: list[str]) -> None:
     _check_clocks(spec, problems)
     _check_workflow(spec, problems)
     _check_roles(spec, problems)
+    _check_formulas(spec, problems)
     _check_rules(spec, problems)
     _check_reports(spec, problems)
     _check_forms(spec, problems)
@@ -846,8 +869,155 @@ def mine_target(spec: Spec, entity: str, field_name: str) -> str | None:
     return f.to if person_user_field(spec, f.to) else None
 
 
+# -- formulas ---------------------------------------------------------------
+
+def formula_names(spec: Spec, entity: str) -> dict[str, formula.Name]:
+    """What a formula on this entity may name: its fields and rollups, and the settings."""
+    fields = spec.entities[entity]
+    out = {n: formula.Name("field", formula.KIND_OF_FIELD[f.type], frozenset(f.of) if f.type == "choice" else None)
+           for n, f in fields.items() if f.type in formula.KIND_OF_FIELD}
+    out["created_at"] = formula.Name("field", "datetime")
+    if entity in spec.workflows:
+        out["status"] = formula.Name("field", "text", frozenset(spec.workflows[entity].states))
+    others = {n: _rollup_name(spec, terms) for n, terms in spec.rollups.get(entity, {}).items()}
+    for n, s in spec.settings.items():
+        if s.per is None or s.per.partition(".")[0] == entity:
+            name = formula.Name("setting", s.type, per=s.per)
+            others[n] = formula.Name("clash", s.type) if n in others else name
+    for n, name in others.items():
+        out[n] = formula.Name("clash", name.kind) if n in out else name
+    return out
+
+
+def _rollup_name(spec: Spec, terms: list[dict]) -> formula.Name:
+    """A total is an amount if each of its sums multiplies exactly one amount, a number if none does."""
+    amounts = {sum(spec.entities[t["from"]][n].type == "money" for n in t["multiply"]) for t in terms}
+    if amounts not in ({0}, {1}):
+        return formula.Name("unclear", "number")
+    return formula.Name("rollup", "money" if amounts == {1} else "number")
+
+
+def field_formula(spec: Spec, entity: str, name: str) -> formula.Formula:
+    f = spec.entities[entity][name]
+    return spec.formulas[(entity, formula.KIND_OF_FIELD[f.type], f.formula)]
+
+
+def condition(spec: Spec, entity: str, text) -> formula.Formula:
+    """A rule's `if` or a move's check."""
+    return spec.formulas[(entity, "bool", str(text))]
+
+
+def _check_formulas(spec: Spec, problems: list[str]) -> None:
+    """Read every formula, and put the calculated fields in the order they are worked out."""
+    if problems:
+        return      # names and kinds are only sure once everything before this holds
+    names = {e: formula_names(spec, e) for e in spec.entities}
+
+    def read(label: str, entity: str, text, expect: str, choices=()) -> formula.Formula | None:
+        try:
+            f = formula.read(text, names[entity], expect, choices)
+        except formula.FormulaError as e:
+            problems.append(f"{label}: formula {e}")
+            return None
+        spec.formulas[(entity, expect, str(text))] = f
+        return f
+
+    needs: dict[tuple[str, str], list[tuple[str, str]]] = {}
+    for entity, fields in spec.entities.items():
+        for f in fields.values():
+            where = f"field '{entity}.{f.name}'"
+            for other in (f.not_before, f.differs_from):
+                if other and fields[other].formula is not None:
+                    problems.append(f"{where}: cannot be compared with the calculated field '{other}'")
+            if f.formula is None:
+                continue
+            kind = formula.KIND_OF_FIELD.get(f.type)
+            if kind == "link" or f.type == "auto":
+                problems.append(f"{where}: a {f.type} field cannot have a formula")
+                continue
+            if f.required or f.unique or f.default is not None or f.internal or f.not_before or f.differs_from:
+                problems.append(f"{where}: a field with a formula takes only type, of and formula")
+            got = read(where, entity, f.formula, kind, f.of if f.type == "choice" else ())
+            if got is None:
+                continue
+            if got.timed:
+                problems.append(f"{where}: today() and now() would go out of date in a stored field; "
+                                "use them in a rule's 'if' or a move's 'check'")
+            needs[(entity, f.name)] = list(formula_inputs(spec, entity, got, names[entity]))
+    _order_calculated(spec, needs, problems)
+
+    for m in spec.moves.values():
+        for need in m.needs:
+            f = spec.entities[m.entity].get(need)
+            if f is not None and f.formula is not None:
+                problems.append(f"move '{m.name}': '{need}' has a formula, so nobody can fill it in")
+        for c in m.checks:
+            read(f"move '{m.name}': check", m.entity, c["formula"], "bool")
+            _check_words(f"move '{m.name}': check says", c["says"], RECORD_WORDS, problems)
+            if not str(c["says"] or "").strip():
+                problems.append(f"move '{m.name}': check says needs the message to show")
+    for i, rule in enumerate(spec.rules):
+        when, do = rule.get("when") or {}, rule.get("do") or {}
+        fields = spec.entities.get(when.get("entity"))
+        if fields is None:
+            continue    # _check_rules says so
+        label = rule.get("name") or f"rule {i + 1}"
+        if "if" in when:
+            read(f"{label}: if", when["entity"], when["if"], "bool")
+        for target in (do.get("set"), do.get("flag")):
+            if target in fields and fields[target].formula is not None:
+                problems.append(f"{label}: sets '{target}', which has a formula")
+        ra = do.get("request_approval")
+        made = spec.entities.get(ra.get("entity"), {}) if isinstance(ra, dict) else {}
+        for n in ("title", "amount", "requester", "subject_type", "subject_id", "subject_label", "kind", "details"):
+            if n in made and made[n].formula is not None:
+                problems.append(f"{label}: request_approval fills in '{n}', which has a formula")
+    for c in spec.clocks.values():
+        if spec.entities[c.entity][c.field].formula is not None:
+            problems.append(f"clock on {c.entity}: '{c.field}' has a formula; a rule must set it")
+    for name, form in spec.forms.items():
+        if isinstance(form, dict) and form.get("kind") == "create":
+            for n in form.get("fields") or []:
+                f = spec.entities.get(form.get("entity"), {}).get(n)
+                if f is not None and f.formula is not None:
+                    problems.append(f"screen '{name}': '{n}' has a formula, so it cannot be on the form")
+
+
+def formula_inputs(spec: Spec, entity: str, f: formula.Formula, names: dict | None = None):
+    """The (entity, field) pairs a formula is worked out from, its rollups' child fields included."""
+    names = names or formula_names(spec, entity)
+    for n in sorted(f.names):
+        if names[n].source == "field":
+            yield entity, n
+        elif names[n].source == "rollup":
+            for t in spec.rollups[entity][n]:
+                for child_field in [*t["multiply"], *(t.get("hours_between") or [])]:
+                    yield t["from"], child_field
+
+
+def _order_calculated(spec: Spec, needs: dict, problems: list[str]) -> None:
+    done: list[tuple[str, str]] = []
+
+    def visit(node, path) -> bool:
+        if node in path:
+            loop = [*path[path.index(node):], node]
+            problems.append("formulas loop: " + " -> ".join(".".join(n) for n in reversed(loop)))
+            return False
+        if node in needs and node not in done:
+            if not all([visit(n, [*path, node]) for n in needs[node]]):
+                return False
+            done.append(node)
+        return True
+
+    if all([visit(node, []) for node in needs]):
+        spec.calculated = done
+
+
 def _check_rules(spec: Spec, problems: list[str]) -> None:
-    triggers: dict[str, set[str]] = {}  # field changed -> fields the rule sets
+    triggers: dict[str, set[str]] = {}  # field changed -> fields the rule sets, or a formula works out
+    for entity, name in spec.calculated:
+        for e, n in formula_inputs(spec, entity, field_formula(spec, entity, name)):
+            triggers.setdefault(f"{e}.{n}", set()).add(f"{entity}.{name}")
     for i, rule in enumerate(spec.rules):
         label = rule.get("name") or f"rule {i + 1}"
         when, do = rule.get("when") or {}, rule.get("do") or {}
@@ -903,15 +1073,20 @@ def _check_rules(spec: Spec, problems: list[str]) -> None:
         triggers.setdefault(key, set()).add(f"{entity}.{target}")
 
     # A rule set loops if following "changes X -> sets Y" ever returns to X.
+    seen: set[str] = set()
+
     def visit(node: str, path: list[str]) -> None:
-        for nxt in triggers.get(node, ()):
+        for nxt in sorted(triggers.get(node, ())):
             if nxt in path:
                 problems.append("rules loop: " + " -> ".join(path[path.index(nxt):] + [nxt]))
                 return
-            visit(nxt, path + [nxt])
+            if nxt not in seen:
+                visit(nxt, path + [nxt])
+        seen.add(node)
 
     for start in list(triggers):
-        visit(start, [start])
+        if start not in seen:
+            visit(start, [start])
 
 
 def _check_request_options(spec: Spec, label: str, entity: str, ra: dict, problems: list[str]) -> None:

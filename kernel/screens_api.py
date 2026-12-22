@@ -84,7 +84,7 @@ def build_screens_router(spec: Spec, reports: dict[str, Callable]) -> APIRouter:
             if perms.read_filter(caller, ename).clause is None and not perms.can(caller, "create", ename):
                 continue
             entities[ename] = {
-                "fields": {n: {"type": f.type, "required": f.required, "computed": f.computed,
+                "fields": {n: {"type": f.type, "required": f.required, "computed": f.computed, "formula": f.formula is not None,
                                "of": [c for c in f.of if c not in f.internal],
                                "internal": list(f.internal),      # choices only the system sets
                                "to": f.to, "default": f.default, "unique": f.unique}

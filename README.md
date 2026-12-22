@@ -33,6 +33,7 @@ Done so far:
    bar or line chart, and save it. A saved view is private unless shared with a role, by an admin or by a role whose
    template says `share: [roles]`. It holds the question, not the answer: each person sees only the records they may
    read. A template's own report is drawn as a chart if its spec has `chart: { kind, by, value }`.
+12. Formulas (`kernel/formula.py`): calculated fields, conditions on rules and checks on moves. See "Formulas" below.
 
 The two larger examples: `examples/approvals/template.yaml`, loaded together with Work orders (both must be applied together).
 
@@ -67,6 +68,35 @@ Write a `template.yaml` (and a `reports.py` beside it for reports in Python), ad
 server, the scheduler and the scripts, and run `scripts.apply_spec` for every tenant. The kernel names no template
 (`docs/phase3-kernel-plan.md`); a test keeps it so. `examples/visitor_log/` is a small one in YAML alone.
 The Docker image holds the kernel only: build a deployment's image on top of it, copying its templates in.
+
+## Formulas
+
+A template can work values out in three places:
+
+```yaml
+discount: { type: money, formula: "total * 0.1 if total > discount_over else 0" }            # a calculated field
+when: { status: won, if: "payable > 5000" }                                                  # a rule's condition
+check: { formula: "is_empty(wanted_by) or wanted_by >= today()", says: "the date has passed" }  # on a move
+```
+
+- **What a formula may use:** the record's own fields, `status` and `created_at`, its rollups, and settings
+  (`setting[field]` for one with a value per choice). Not the fields of linked records.
+- **What it may do:** `+ - * /`, comparisons, `in ("a", "b")`, `and or not`, `x if condition else y`, `true false empty`, and
+  `is_empty if_empty min max abs round today now date_of days_between hours_between add_days add_working_time`.
+- **Amounts** are in major units (5000 is 5,000.00) and rounded to the penny, half up. Mixing kinds is refused.
+- **Empty values:** arithmetic and comparisons on one give an empty result, as does dividing by zero. A condition
+  that comes out empty does not hold, so a check on an empty field blocks the move unless it allows for `is_empty`.
+- **Calculated fields** are stored, so lists, views, charts and search can use them, and nobody can type them in. They are
+  worked out again when the record or something it totals changes, up through its parents. They cannot use `today()` or `now()`.
+- **Settings:** a changed setting is taken up the next time each record changes, not at once.
+- **Rule conditions** are looked at when the rule's own trigger happens; a condition does not set a rule off by itself.
+- **Checks:** a move takes one check or a list. The screen says why the move is blocked, except for a check on something the
+  move itself asks for, which is made when it is sent. A rule that would move a record past a failed check skips it, and the
+  audit log says so.
+- **Before going live** a spec with an unknown name, mixed kinds or a loop between formulas, or formulas and rules, is refused.
+- **Changing the spec:** `apply_spec` works every calculated field out again on every record, closed ones included.
+
+`tests/quotes.yaml` uses all of it.
 
 ## Run locally
 

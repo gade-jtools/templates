@@ -202,8 +202,8 @@ def build_router(spec: Spec) -> APIRouter:
             why = engine.check_move(m, row, caller.user_id, cfg, conn)
             if why is None:
                 out["allowed_moves"].append(m.name)
-            elif why[0] == 409 and m.unless_open:
-                out["blocked_moves"][m.name] = why[1]      # worth showing: it clears by itself
+            elif why.clears:
+                out["blocked_moves"][m.name] = why.why
         return out
 
     def allowed_moves(conn, caller: Caller, entity: str, row: dict) -> list[str]:
@@ -328,7 +328,10 @@ def build_router(spec: Spec) -> APIRouter:
             created = conn.execute(select_sql(entity, ReadFilter(sql.SQL("TRUE"), ()), sql.SQL("t.id = %s")),
                                    (row["id"],)).fetchone()
             audit(conn, caller, f"{entity}.created", entity, str(row["id"]), after=to_json(created))
-            engine.after_change(conn, entity, row["id"], set(values), created=True)
+            try:
+                engine.after_change(conn, entity, row["id"], set(values), created=True)
+            except MoveRefused as e:
+                raise HTTPException(e.status, e.detail)
             created = conn.execute(select_sql(entity, ReadFilter(sql.SQL("TRUE"), ()), sql.SQL("t.id = %s")),
                                    (row["id"],)).fetchone()
         return to_json(created)
@@ -370,7 +373,10 @@ def build_router(spec: Spec) -> APIRouter:
             audit(conn, caller, f"{entity}.updated", entity, rid,
                   before={k: to_json(before)[k] for k in changed}, after={k: to_json(after)[k] for k in changed})
             if changed:
-                engine.after_change(conn, entity, rid_u, set(changed))
+                try:
+                    engine.after_change(conn, entity, rid_u, set(changed), before=before)
+                except MoveRefused as e:
+                    raise HTTPException(e.status, e.detail)
                 after = get_one(conn, caller, entity, rid_u)
         return to_json(after)
 

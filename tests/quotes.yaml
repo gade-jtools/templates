@@ -1,0 +1,69 @@
+# A made-up template for testing formulas. Not an example to build on.
+template: quotes
+title: Quotes
+version: "1"
+entities:
+  customer:
+    name: {type: text, required: true, unique: true}
+    won: {type: money, formula: "quoted"}                      # a total of a field that is itself worked out
+    size: {type: choice, of: [small, large], formula: '"large" if won >= large_customer else "small"'}
+  quote:
+    number: {type: auto, prefix: Q-}
+    title: {type: text, required: true}
+    customer: {type: ref, to: customer}
+    urgency: {type: choice, of: [normal, rush], default: normal}
+    wanted_by: {type: date}
+    reason: {type: text}
+    paid: {type: money}
+    due: {type: datetime}
+    discount: {type: money, formula: "total * 0.1 if total > discount_over else 0"}
+    payable: {type: money, formula: "total - discount"}
+    hours: {type: number, formula: "round(time, 2)"}
+    owed: {type: money, formula: "payable - if_empty(paid, 0)"}
+  quote_line:
+    quote: {type: ref, to: quote, required: true}
+    item: {type: text, required: true}
+    quantity: {type: number, required: true}
+    price: {type: money, required: true}
+    amount: {type: money, formula: "quantity * price"}
+  visit_time:
+    quote: {type: ref, to: quote, required: true}
+    start: {type: datetime, required: true}
+    end: {type: datetime}
+    people: {type: number, required: true, default: 1}
+rollups:
+  customer:
+    quoted: [{from: quote, multiply: [payable]}]
+  quote:
+    total: [{from: quote_line, multiply: [amount]}]
+    time: [{from: visit_time, multiply: [people], hours_between: [start, end]}]
+settings:
+  discount_over: {type: money, about: discount above this, default: "5000"}
+  large_customer: {type: money, about: a large customer has won this, default: "9000"}
+  answer_in: {type: duration, about: time to answer, per: quote.urgency, default: {normal: 2d, rush: 2h}}
+workflow:
+  entity: quote
+  states: [draft, sent, won, settled]
+  initial: draft
+  moves:
+    - {name: send, from: draft, to: sent, who: seller, check: [
+        {formula: "total > 0", says: "{number} has nothing on it yet"},
+        {formula: "is_empty(wanted_by) or wanted_by >= today()", says: "the wanted-by date has passed"}]}
+    - {name: win, from: sent, to: won, who: seller}
+    - {name: settle, from: won, to: settled, who: seller, needs: [paid],
+       check: {formula: "owed <= 0", says: "the payment is less than what is owed"}}
+rules:
+  - {name: rush quotes are due fast, when: {field: urgency, changed: true, if: 'urgency == "rush"'},
+     do: {set: due, to: now + answer_in(urgency)}}
+  - {name: tell the boss of big wins, when: {status: won, if: "payable > 5000"}, do: {notify_role: boss}}
+roles:
+  seller:
+    read: [customer, quote, quote_line, visit_time]
+    create: [customer, quote, quote_line, visit_time]
+    update: [customer, quote, quote_line, visit_time]
+    move: [send, win, settle]
+  boss: {read: [customer, quote, quote_line]}
+forms:
+  new_quote: {kind: create, role: seller, entity: quote, fields: [title, customer, urgency, wanted_by]}
+  quotes: {kind: list, role: seller, entity: quote, columns: [number, title, discount, payable, status],
+           actions: [send, win, settle], children: [quote_line]}

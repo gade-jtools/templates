@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from psycopg import sql
 from psycopg.types.json import Jsonb
 
+from .engine import Engine, MoveRefused
 from .keycloak import keycloak_lookup, user_by_email, user_by_id
 from .spec import Field, Spec
 
@@ -244,18 +245,31 @@ def import_csv(spec: Spec, conn, realm: str, entity: str, data: bytes, actor: st
         conn.rollback()
         return report
 
+    engine = Engine(spec)
+    written: list[tuple[uuid.UUID, dict | None]] = []     # each row's id, and the record as it was
     with conn.transaction():
         for values, existing in parsed:
             if existing is None:
                 names = ["created_by", "updated_by", *values]
-                conn.execute(sql.SQL("INSERT INTO {} ({}) VALUES ({})").format(
+                new = conn.execute(sql.SQL("INSERT INTO {} ({}) VALUES ({}) RETURNING id").format(
                     sql.Identifier(entity), sql.SQL(", ").join(map(sql.Identifier, names)),
-                    sql.SQL(", ").join(sql.Placeholder() * len(names))), (actor, actor, *values.values()))
+                    sql.SQL(", ").join(sql.Placeholder() * len(names))), (actor, actor, *values.values())).fetchone()
+                written.append((new["id"], None))
             else:
+                before = conn.execute(sql.SQL("SELECT * FROM {} WHERE id = %s").format(sql.Identifier(entity)),
+                                      (existing,)).fetchone()
+                written.append((existing, before))
                 sets = sql.SQL(", ").join(sql.SQL("{} = %s").format(sql.Identifier(k)) for k in values)
                 conn.execute(sql.SQL("UPDATE {} SET {}, updated_at = now(), updated_by = %s, version = version + 1 "
                                      "WHERE id = %s").format(sql.Identifier(entity), sets),
                              (*values.values(), actor, existing))
+        if entity in engine.calculated or entity in engine.totalled_by:
+            cfg = engine.config(conn)
+            try:
+                for rid, before in written:
+                    engine.refresh(conn, entity, rid, cfg, before)
+            except MoveRefused as e:
+                raise ImportRefused(e.detail)
         conn.execute(
             "INSERT INTO audit_log (actor, action, entity, entity_id, after) VALUES (%s, %s, %s, NULL, %s)",
             (actor, "import", entity, Jsonb({"file": file_name, "rows": report.rows,

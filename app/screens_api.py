@@ -2,8 +2,7 @@
 
 GET  /api/_spec                    the caller's screens, and the fields and moves they use
 POST /api/files                    upload a photo, signature or document to the tenant's storage
-GET  /api/attachment/{id}/file     download an attachment's file, if the caller may read the attachment
-GET  /api/reports/{name}           a manager report named in the spec
+GET  /api/reports/{name}           a report on one of the caller's screens, run by its template's code
 POST /api/import/{entity}          CSV import; ?dry_run=false to write (dry run is the default)
 GET  /api/export/{entity}          CSV export of what the caller may read, in import's columns
 
@@ -13,11 +12,11 @@ from __future__ import annotations
 
 import re
 import uuid
+from collections.abc import Callable
 
 import psycopg
 from fastapi import APIRouter, File, HTTPException, UploadFile
 from fastapi.responses import PlainTextResponse, Response
-from psycopg import sql
 from psycopg.rows import dict_row
 
 from . import csv_io
@@ -25,6 +24,7 @@ from .auth import Caller, CallerDep  # noqa: F401
 from .standins import caller_dep
 from .config import settings
 from .permissions import Permissions
+from .reports import run as run_report
 from .spec import Spec, person_user_field
 from .storage import s3
 
@@ -59,7 +59,7 @@ def _names(realm: str, ids: list[str]) -> dict[str, str]:
     return out
 
 
-def build_screens_router(spec: Spec) -> APIRouter:
+def build_screens_router(spec: Spec, reports: dict[str, Callable]) -> APIRouter:
     router = APIRouter(prefix="/api")
     perms = Permissions(spec)
     Me = caller_dep(spec)
@@ -139,8 +139,12 @@ def build_screens_router(spec: Spec) -> APIRouter:
 
     @router.post("/files", status_code=201)
     async def upload(caller: Caller = Me, file: UploadFile = File(...)) -> dict:
-        if not any(perms.can(caller, "create", e) for e in spec.entities
-                   if any(f.type == "file" for f in spec.entities[e].values())):
+        # Anyone who may fill in a file field: creating or changing its record, or in a move that needs it.
+        holders = {e: {f.name for f in fields.values() if f.type == "file"} for e, fields in spec.entities.items()}
+        may = any(names and (perms.can(caller, "create", e) or perms.can(caller, "update", e))
+                  for e, names in holders.items())
+        if not may and not any(holders[m.entity] & set(m.needs) for n, m in spec.moves.items()
+                               if n in perms.moves(caller)):
             raise HTTPException(403, "you may not upload files")
         ext = FILE_TYPES.get(file.content_type or "")
         if ext is None:
@@ -153,51 +157,16 @@ def build_screens_router(spec: Spec) -> APIRouter:
         s3().put_object(Bucket=settings.s3_bucket, Key=key, Body=data, ContentType=file.content_type)
         return {"file": key, "bytes": len(data), "content_type": file.content_type}
 
-    @router.get("/attachment/{rid}/file")
-    def download(rid: str, caller: Caller = Me) -> Response:
-        flt = perms.read_filter(caller, "attachment")
-        try:
-            rid_u = uuid.UUID(rid)
-        except ValueError:
-            raise HTTPException(404, "not found")
-        if flt.clause is None:
-            raise HTTPException(404, "not found")
-        with connect(caller) as conn:
-            row = conn.execute(sql.SQL("SELECT t.file FROM attachment t WHERE t.id = %s AND {}").format(flt.clause),
-                               (rid_u, *flt.params)).fetchone()
-        if row is None or not row["file"].startswith(caller.tenant.storage_prefix):
-            raise HTTPException(404, "not found")
-        obj = s3().get_object(Bucket=settings.s3_bucket, Key=row["file"])
-        return Response(obj["Body"].read(), media_type=obj.get("ContentType") or "application/octet-stream")
-
     @router.get("/reports/{name}")
     def report(name: str, caller: Caller = Me) -> dict:
         allowed = {r for f in spec.forms.values() if f.get("kind") == "report" and f.get("role") in caller.roles
                    for r in f.get("reports") or []}
         if name not in allowed:
             raise HTTPException(404, "no such report for you")
-        with connect(caller) as conn:
-            if name == "overdue":
-                rows = conn.execute(
-                    "SELECT w.id, w.number, w.title, w.status, w.priority, w.due_by, s.name AS site "
-                    "FROM work_order w JOIN site s ON s.id = w.site "
-                    "WHERE w.due_by < now() AND w.status NOT IN ('completed', 'closed', 'rejected') "
-                    "ORDER BY w.due_by").fetchall()
-            else:
-                rows = conn.execute(
-                    "SELECT s.name AS site, count(DISTINCT w.id) AS jobs, "
-                    "coalesce((SELECT sum(p.quantity * p.unit_cost) FROM part_used p JOIN work_order w2 "
-                    "  ON w2.id = p.work_order WHERE w2.site = s.id), 0)::bigint AS parts, "
-                    "coalesce((SELECT sum(extract(epoch FROM (t.\"end\" - t.start)) / 3600 * t.rate) "
-                    "  FROM time_entry t JOIN work_order w3 ON w3.id = t.work_order WHERE w3.site = s.id), 0)::bigint AS time "
-                    "FROM site s LEFT JOIN work_order w ON w.site = s.id GROUP BY s.id, s.name ORDER BY s.name").fetchall()
-                for r in rows:
-                    r["total"] = r["parts"] + r["time"]
-        out = []
-        for r in rows:
-            out.append({k: (str(v) if isinstance(v, uuid.UUID) else v.isoformat() if hasattr(v, "isoformat") else v)
-                        for k, v in r.items()})
-        return {"report": name, "items": out}
+        rows = run_report(spec, perms, caller, name, reports[name])
+        return {"report": name, "columns": spec.reports[name],
+                "items": [{k: (str(v) if isinstance(v, uuid.UUID) else v.isoformat() if hasattr(v, "isoformat") else v)
+                           for k, v in r.items()} for r in rows]}
 
     @router.post("/import/{entity}")
     async def import_file(entity: str, caller: Caller = Me, file: UploadFile = File(...),

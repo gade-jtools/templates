@@ -5,6 +5,7 @@ GET    /api/{entity}/{id}          one record, with the moves this caller may ma
 POST   /api/{entity}               create a record
 PATCH  /api/{entity}/{id}          change fields; needs the record's current `version`
 GET    /api/{entity}/{id}/history  audit entries for the record
+GET    /api/{entity}/{id}/{field}  download the file held in a file field
 
 Status changes only through moves (build step 4), never through PATCH.
 Every write and its audit entry commit in one transaction. Refused permission
@@ -22,6 +23,7 @@ from typing import Any
 
 import psycopg
 from fastapi import APIRouter, Body, HTTPException, Query, Request
+from fastapi.responses import Response
 from psycopg import sql
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
@@ -32,6 +34,7 @@ from .engine import Engine, MoveRefused
 from .permissions import Permissions, ReadFilter
 from .spec import Field, Spec
 from .standins import caller_dep, own_roles
+from .storage import s3
 
 SYSTEM = ("id", "created_at", "created_by", "updated_at", "updated_by", "version")
 MAX_PAGE = 200
@@ -417,5 +420,19 @@ def build_router(spec: Spec) -> APIRouter:
                 (entity, rid),
             ).fetchall()
         return {"items": [to_json(r) for r in rows]}
+
+    @router.get("/{entity}/{rid}/{field}")
+    def download(entity: str, rid: str, field: str, caller: Caller = Me) -> Response:
+        """The file in a file field, for anyone who may read the record."""
+        f = entity_fields(entity).get(field)
+        if f is None or f.type != "file":
+            raise HTTPException(404, "not found")
+        with connect(caller) as conn:
+            row = get_one(conn, caller, entity, parse_id(rid))
+        # Only this tenant's own files, whatever key the record holds.
+        if row is None or not (row[field] or "").startswith(caller.tenant.storage_prefix):
+            raise HTTPException(404, "not found")
+        obj = s3().get_object(Bucket=settings.s3_bucket, Key=row[field])
+        return Response(obj["Body"].read(), media_type=obj.get("ContentType") or "application/octet-stream")
 
     return router

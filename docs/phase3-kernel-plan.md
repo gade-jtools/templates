@@ -1,6 +1,6 @@
 # Phase 3: pull the shared kernel out of the two templates
 
-Status: steps 1 to 7 done (2026-12-21); 30 mentions left in 2 files. Written against commit 8508208 (109 tests).
+Status: steps 1 to 8 done (2026-12-21); no mentions left. Written against commit 8508208 (109 tests).
 
 ## Goal
 
@@ -62,15 +62,20 @@ Each step keeps every test passing and is its own commit.
 7. **Approval request options (done).** A rule's `request_approval` takes `kind`, `asked_by` (a
    field holding a sign-in or a person record; else whoever created the record asks), and the
    request's `title` and `details` wording. Removed the last 4 mentions in `engine.py`.
-8. **Report extension point.** A template can ship Python reports. The kernel runs them
-   inside the tenant's transaction, with the caller's permissions. The two manager reports
-   move into `templates/work_orders/`. Removes item 5 and the rest of 8. This is the first
-   tier 2 extension point from the customization tiers.
-   Files (item 9) become a field type in the same step, since the sign-off screen and the
-   reports share the screens code.
+8. **Report extension point (done).** A template can ship Python reports. The spec's
+   `reports:` names each one and its columns; the function of the same name in
+   `templates/<template>/reports.py` returns the rows. The kernel (`app/reports.py`) runs it in
+   a read-only transaction on the caller's tenant, and `{entity}` in its SQL stands for the
+   records the caller may read. A table named without braces is not limited: report code is
+   trusted, like the specs. This is the first tier 2 extension point from the customization tiers.
+   Files: any record's file field can be filled in on a form and downloaded at
+   `/api/<record>/<id>/<field>`, and the sign-off screen says in the spec where its signature
+   goes (`signature:`). Removed the last 30 mentions.
 9. **Packages.** `app/` becomes `kernel/`. Each template becomes a folder with its YAML and
    any extensions: `templates/work_orders/`, `templates/approvals/`. The Dockerfile, scripts
-   and READMEs follow. The allow-list is now empty.
+   and READMEs follow. Also move the last template wording out of the kernel, which the
+   boundary test cannot see: "Cost approval ... was rejected" and "waiting for a decision" in
+   `engine.py`, and "job" on the sign-off and report screens in `web/app.js`.
 10. **Proof.** Add a small third template as YAML alone, such as a visitor log with a
     two-step workflow. Its tests run with no kernel change.
 

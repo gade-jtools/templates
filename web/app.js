@@ -124,21 +124,44 @@ async function people(entity, rows) {
     catch { /* names are a nicety: fall back to "—" */ }
   }
 }
-function show(entity, name, v) {
+// A value by its type alone.
+function showAs(f, v) {
   if (v == null || v === "") return "";
-  const f = fieldsOf(entity)[name] || {};
-  if (name === "status") return h("span", { class: "status" }, human(v));
   if (f.type === "money") return (v / 100).toFixed(2);
-  if (f.type === "datetime" || name.endsWith("_at")) {
-    const d = new Date(v), late = name === SPEC.entities[entity]?.clock && d < new Date();
-    return h("span", { class: late ? "late" : "" }, d.toLocaleString([], { dateStyle: "medium", timeStyle: "short" }));
-  }
+  if (f.type === "datetime") return new Date(v).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
   if (f.type === "bool") return v ? "Yes" : "No";
   if (f.type === "choice") return human(v);
   if (f.type === "list") return v.join(", ");
+  return String(v);
+}
+// A record's field: by its type, plus what only a record knows (names of others, its clock, its files).
+function show(entity, name, v, row) {
+  if (v == null || v === "") return "";
+  const f = fieldsOf(entity)[name] || {};
+  if (name === "status") return h("span", { class: "status" }, human(v));
+  if (f.type === "datetime" || name.endsWith("_at")) {
+    const late = name === SPEC.entities[entity]?.clock && new Date(v) < new Date();
+    return h("span", { class: late ? "late" : "" }, showAs({ type: "datetime" }, v));
+  }
   if (f.type === "ref" && f.to !== "user") return labelCache[f.to]?.[v] || String(v).slice(0, 8);
   if (f.type === "ref" && f.to === "user") return v === SPEC.user_id ? "You" : (peopleCache[v] || "—");
-  return String(v);
+  if (f.type === "file") return row?.id ? h("button", { type: "button", onclick: () => download(entity, name, row) }, "Download") : "Attached";
+  return showAs(f, v);
+}
+
+// ---------- files ----------
+async function upload(file, name) {
+  const fd = new FormData(); fd.append("file", file, name);
+  return (await api("/files", { method: "POST", body: fd })).file;
+}
+async function download(entity, name, row) {
+  try {
+    const r = await fetch(`/api/${entity}/${row.id}/${name}`, { headers: { Authorization: `Bearer ${await accessToken()}` } });
+    if (!r.ok) throw new Error(`could not download the file (${r.status})`);
+    const url = URL.createObjectURL(await r.blob());
+    h("a", { href: url, download: String(row[name]).split("/").pop() }).click();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  } catch (e) { toast(e.message); }
 }
 
 // One input per field, from its type in the spec.
@@ -162,15 +185,18 @@ async function input(entity, name, value) {
   if (f.type === "date") return h("input", { ...attrs, type: "date", value: value || "" });
   if (f.type === "number") return h("input", { ...attrs, type: "number", step: "any", value: value ?? "" });
   if (f.type === "money") return h("input", { ...attrs, type: "number", step: "0.01", min: "0", value: value != null ? value / 100 : "" });
+  if (f.type === "file") return h("input", { ...attrs, type: "file", accept: "image/png,image/jpeg,application/pdf" });
   if (f.type === "bool") return h("input", { ...attrs, type: "checkbox", checked: !!value });
   return h("input", { ...attrs, type: "text", value: value || "", placeholder: f.type === "list" ? "comma, separated" : null });
 }
-function readInputs(entity, form) {
+// The form's values, ready to send; a chosen file is uploaded first and becomes its key.
+async function readInputs(entity, form) {
   const out = {};
   for (const el of form.querySelectorAll("[name]")) {
     const f = fieldsOf(entity)[el.name] || {};
     let v = el.type === "checkbox" ? el.checked : el.value;
     if (v === "" && f.type !== "bool") continue;
+    if (f.type === "file") v = await upload(el.files[0], el.files[0].name);
     if (f.type === "number") v = Number(v);
     if (f.type === "money") v = Math.round(Number(v) * 100);
     if (f.type === "datetime") v = new Date(v).toISOString();
@@ -202,7 +228,7 @@ async function screenCreate(form) {
   el.addEventListener("submit", async ev => {
     ev.preventDefault(); err.textContent = "";
     try {
-      const r = await api(`/${form.entity}`, { method: "POST", json: readInputs(form.entity, el) });
+      const r = await api(`/${form.entity}`, { method: "POST", json: await readInputs(form.entity, el) });
       const named = labelOf(form.entity, r);
       toast(named && named !== r.id?.slice(0, 8) ? `${named} created` : `${human(form.entity)} saved`); el.reset();
     } catch (e) { err.textContent = e.message; }
@@ -231,7 +257,7 @@ async function moveButton(entity, row, m, after) {
     const err = h("p", { class: "error", role: "alert" });
     const f = h("form", { class: "inline" }, await fieldset(entity, fieldNeeds, row, fieldNeeds), err,
       h("div", { class: "actions" }, h("button", { class: "primary", type: "submit" }, moveName(m))));
-    f.addEventListener("submit", async ev => { ev.preventDefault(); err.textContent = ""; await doMove(readInputs(entity, f), err); });
+    f.addEventListener("submit", async ev => { ev.preventDefault(); err.textContent = ""; try { await doMove(await readInputs(entity, f), err); } catch (e) { err.textContent = e.message; } });
     box.replaceChildren(f);
   } }, moveName(m));
   async function doMove(values, err) {
@@ -256,7 +282,7 @@ async function table(def, { onRow } = {}) {
   const wrap = h("div");
   const rows = [];
   for (const row of items) {
-    const cells = columns.map((c, i) => h("td", { class: i > 2 ? "hide-sm" : "" }, show(entity, c, row[c])));
+    const cells = columns.map((c, i) => h("td", { class: i > 2 ? "hide-sm" : "" }, show(entity, c, row[c], row)));
     const acts = [];
     for (const m of movesFrom(row, actions)) acts.push(...await moveButton(entity, row, m, () => render()));
     acts.push(...blockedNotes(row, actions));
@@ -282,7 +308,7 @@ async function screenDetail(form, id) {
   const shown = ["number", "title", "status", clock, "description"];
   const facts = [...(form.columns || []), ...Object.keys(fieldsOf(entity)).filter(n => fieldsOf(entity)[n].type === "long_text")]
     .filter((c, i, all) => !shown.includes(c) && all.indexOf(c) === i && row[c] != null && row[c] !== "")
-    .map(c => h("p", {}, h("b", {}, `${human(c)}: `), show(entity, c, row[c])));
+    .map(c => h("p", {}, h("b", {}, `${human(c)}: `), show(entity, c, row[c], row)));
   const head = h("div", { class: "card" },
     h("h2", {}, `${labelOf(entity, row)} · ${row.title || ""}`),
     h("p", {}, show(entity, "status", row.status), " ", clock && row[clock] ? [`${human(clock)} `, show(entity, clock, row[clock])] : ""),
@@ -309,7 +335,7 @@ async function screenDetail(form, id) {
       h("div", { class: "actions" }, h("button", { class: "primary", type: "submit" }, `Add ${human(child).toLowerCase()}`)));
     add.addEventListener("submit", async ev => {
       ev.preventDefault(); err.textContent = "";
-      try { await api(`/${child}`, { method: "POST", json: { ...readInputs(child, add), [ref]: id } }); render(); }
+      try { await api(`/${child}`, { method: "POST", json: { ...await readInputs(child, add), [ref]: id } }); render(); }
       catch (e) { err.textContent = e.message; }
     });
     grid.append(h("section", { class: "card" }, h("h2", {}, human(child)), listed, SPEC.entities[child].can_create ? add : null));
@@ -346,14 +372,18 @@ async function screenSignoff(form) {
     submit.disabled = true;
     try {
       const blob = await new Promise(r => canvas.toBlob(r, "image/png"));
-      const fd = new FormData(); fd.append("file", blob, "signature.png");
-      const up = await api("/files", { method: "POST", body: fd });
+      let signed = await upload(blob, "signature.png");
       const job = items.find(r => r.id === sel.value);
-      const ref = Object.entries(fieldsOf("attachment")).find(([, f]) => f.type === "ref" && f.to === form.entity)[0];
-      const att = await api("/attachment", { method: "POST", json: { [ref]: job.id, kind: "signature", file: up.file, taken_at: new Date().toISOString() } });
+      // The signature goes on the record itself, or in a record of its own that points back at it.
+      const { field, set, at: signedAt } = form.signature, holder = fieldsOf(form.entity)[field];
+      if (holder.type === "ref") {
+        const has = Object.entries(fieldsOf(holder.to));
+        const back = has.find(([, f]) => f.type === "ref" && f.to === form.entity)[0], fileField = has.find(([, f]) => f.type === "file")[0];
+        signed = (await api(`/${holder.to}`, { method: "POST", json: { ...set, [back]: job.id, [fileField]: signed,
+          ...(signedAt ? { [signedAt]: new Date().toISOString() } : {}) } })).id;
+      }
       const fresh = await api(`/${form.entity}/${job.id}`);
-      const signField = m.needs.find(n => fieldsOf(form.entity)[n]?.to === "attachment");
-      await api(`/${form.entity}/${job.id}/moves/${m.name}`, { method: "POST", json: { version: fresh.version, [signField]: att.id } });
+      await api(`/${form.entity}/${job.id}/moves/${m.name}`, { method: "POST", json: { version: fresh.version, [field]: signed } });
       toast(`${labelOf(form.entity, job)} ${human(m.to).toLowerCase()}`); render();
     } catch (e) {
       err.textContent = e.missing.length ? `Not yet: ${e.missing.map(human).join(", ")} missing.` : e.message;
@@ -367,15 +397,12 @@ async function screenSignoff(form) {
 async function screenReport(form) {
   const out = [];
   for (const name of form.reports || []) {
-    const { items } = await api(`/reports/${name}`);
+    const { items, columns } = await api(`/reports/${name}`);
     out.push(h("h2", {}, human(name)));
     if (!items.length) { out.push(h("p", { class: "quiet" }, "Nothing here.")); continue; }
-    const cols = Object.keys(items[0]).filter(k => k !== "id");
-    const money = c => ["parts", "time", "total"].includes(c), num = c => money(c) || c === "jobs";
-    // Costliest first; work order columns are shown the same way as in lists.
-    if (cols.includes("total")) items.sort((a, b) => b.total - a.total);
-    const shown = c => c === "status" || ["choice", "datetime"].includes(fieldsOf("work_order")[c]?.type);
-    const cell = (c, v) => money(c) ? (v / 100).toFixed(2) : shown(c) ? show("work_order", c, v) : String(v ?? "");
+    // Each column has a type, or names the field (entity.field) it is shown like.
+    const cols = Object.keys(columns), num = c => ["money", "number"].includes(columns[c]);
+    const cell = (c, v) => columns[c].includes(".") ? show(...columns[c].split("."), v) : showAs({ type: columns[c] }, v);
     out.push(h("table", {}, h("thead", {}, h("tr", {}, cols.map(c => h("th", { class: num(c) ? "num" : "" }, human(c))))),
       h("tbody", {}, items.map(r => h("tr", {}, cols.map(c => h("td", { class: num(c) ? "num" : "" }, cell(c, r[c]))))))));
   }

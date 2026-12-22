@@ -1,29 +1,11 @@
 """The kernel must not name a template's records, fields or settings (phase 3).
 
-ALLOWED is what was left when the boundary was first measured. Each phase 3 step
-removes entries; the test fails if a count goes up, and also if one goes down without
-ALLOWED being lowered to match, so the list only ever shrinks. Phase 3 is done when
-ALLOWED is empty. See docs/phase3-kernel-plan.md.
+ALLOWED held what was left while phase 3 removed it step by step, and has been empty since
+step 8: the kernel names no template. Keep it empty. See docs/phase3-kernel-plan.md.
 """
 from .kernel_boundary import mentions
 
-ALLOWED = {
-    "app/screens_api.py": {
-        "attachment": 3,
-        "due_by": 3,
-        "part_used": 1,
-        "priority": 1,
-        "quantity": 1,
-        "site": 8,
-        "time_entry": 1,
-        "unit_cost": 1,
-        "work_order": 6
-    },
-    "web/app.js": {
-        "attachment": 3,
-        "work_order": 2
-    }
-}
+ALLOWED: dict[str, dict[str, int]] = {}
 
 
 def test_kernel_does_not_name_templates_beyond_the_allowed_list():

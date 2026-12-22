@@ -131,6 +131,15 @@ roles:
   technician: { read: [mine.technician, site, asset, technician], create: [part_used, time_entry, attachment], move: [start, hold, resume, complete] }
   manager: { read: [all], create: [site, asset, technician], update: [site, asset, technician], move: [close] }
 
+# Reports, computed by the functions of the same names in work_orders/reports.py. A column has a
+# type, or names a field to be shown like.
+reports:
+  overdue:
+    columns: { number: text, title: text, status: work_order.status, priority: work_order.priority,
+               due_by: work_order.due_by, site: text }
+  cost_per_site:
+    columns: { site: text, jobs: number, parts: money, time: money, total: money }
+
 # Screens, drawn by the screen renderer. Nothing here is hand-built for work orders.
 forms:
   request_form:
@@ -176,6 +185,7 @@ forms:
     kind: signoff
     entity: work_order
     move: complete
+    signature: { field: customer_signoff, set: { kind: signature }, at: taken_at }   # saved as an attachment
   reports:
     title: Reports
     role: manager

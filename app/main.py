@@ -4,6 +4,7 @@ from pathlib import Path
 
 from fastapi import FastAPI
 
+from . import reports as reports_mod
 from . import spec as spec_mod
 from .api import build_router
 from .screens_api import build_screens_router
@@ -16,6 +17,7 @@ SPEC_PATHS = [Path(p) for p in os.getenv("SPEC_PATHS", "").split(",") if p] or [
 
 # Read and check the specs at start-up: a spec that fails its checks stops the app starting.
 SPEC = spec_mod.load_all(SPEC_PATHS)
+REPORTS = reports_mod.load(SPEC, SPEC_PATHS)     # the templates' own report code
 ROLES = list(SPEC.roles)     # every role the loaded templates define
 use_roles(ROLES)
 
@@ -61,7 +63,7 @@ def my_notifications(caller: Caller = CallerDep, unread: bool = True) -> dict:
 
 
 # Generated routes come last so "me", "files", "reports" and "_spec" are never read as entity names.
-app.include_router(build_screens_router(SPEC))
+app.include_router(build_screens_router(SPEC, REPORTS))
 app.include_router(build_router(SPEC))
 
 # The screens: one static page that draws itself from /api/_spec.

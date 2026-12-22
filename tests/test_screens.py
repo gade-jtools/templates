@@ -101,3 +101,18 @@ def test_screens_learn_the_clock_field_from_the_spec(as_, world):
     entities = client.get("/api/_spec", headers=as_("manager1")).json()["entities"]
     assert entities["work_order"]["clock"] == "due_by"
     assert entities["approval_request"]["clock"] is None
+
+
+def test_only_file_fields_are_downloads(as_, world):
+    job = new_job(as_, world)
+    for field in ("title", "customer_signoff", "nothing"):
+        assert client.get(f"/api/work_order/{job['id']}/{field}", headers=as_("manager1")).status_code == 404
+    assert client.get(f"/api/work_order/{job['id']}/history", headers=as_("manager1")).status_code == 200
+
+
+def test_a_file_outside_the_tenants_storage_is_not_served(as_, world):
+    job = new_job(as_, world)
+    att = client.post("/api/attachment", headers=as_("requester1"),
+                      json={"work_order": job["id"], "kind": "document", "file": "tenants/other-co/uploads/x.pdf"})
+    assert att.status_code == 201, att.text
+    assert client.get(f"/api/attachment/{att.json()['id']}/file", headers=as_("requester1")).status_code == 404

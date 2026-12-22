@@ -169,6 +169,9 @@ class Spec:
     # Totals over child records: {entity: {name: [{from, multiply: [fields], hours_between?: [a, b]}]}}.
     # A cost rule on an entity uses its `cost` rollup.
     rollups: dict[str, dict[str, list[dict]]] = field(default_factory=dict)
+    # Reports the templates ship as code (app/reports.py): {name: {column: a type in REPORT_TYPES,
+    # or entity.field to show it like that field}}
+    reports: dict[str, dict[str, str]] = field(default_factory=dict)
     source: str = field(repr=False, default="")
 
     @property
@@ -239,11 +242,11 @@ def _combine(raws: list[dict], problems: list[str]) -> dict:
                 if total in out["rollups"].setdefault(name, {}):
                     problems.append(f"rollup '{name}.{total}' is defined in two templates")
                 out["rollups"][name][total] = terms
-        for key in ("entities", "forms", "settings"):
+        for key in ("entities", "forms", "settings", "reports"):
             out.setdefault(key, {})
             for name, value in (raw.get(key) or {}).items():
                 if name in out[key]:
-                    what = {"forms": "form", "settings": "setting"}.get(key, "entity")
+                    what = {"forms": "form", "settings": "setting", "reports": "report"}.get(key, "entity")
                     problems.append(f"{what} '{name}' is defined in two templates")
                 out[key][name] = value
         if raw.get("workflow"):
@@ -360,7 +363,19 @@ def _build(raw: dict, problems: list[str]) -> Spec:
         settings=_build_settings(raw.get("settings"), problems),
         rollups=dict(raw.get("rollups") or {}),
         clocks=_build_clocks(raw.get("clocks") or [], problems),
+        reports=_build_reports(raw.get("reports"), problems),
     )
+
+
+def _build_reports(d, problems: list[str]) -> dict[str, dict[str, str]]:
+    out: dict[str, dict[str, str]] = {}
+    for name, r in (d or {}).items():
+        if not re.match(NAME, str(name)) or not isinstance(r, dict) or set(r) != {"columns"} \
+                or not isinstance(r["columns"], dict) or not r["columns"]:
+            problems.append(f"report '{name}': takes columns, a mapping of name to type")
+            continue
+        out[name] = {str(c): str(t) for c, t in r["columns"].items()}
+    return out
 
 
 CLOCK_KEYS = {"entity", "field", "paused", "stopped", "timers"}
@@ -427,6 +442,7 @@ def _check(spec: Spec, problems: list[str]) -> None:
     _check_workflow(spec, problems)
     _check_roles(spec, problems)
     _check_rules(spec, problems)
+    _check_reports(spec, problems)
     _check_forms(spec, problems)
 
 
@@ -446,6 +462,8 @@ def _check_fields(spec: Spec, problems: list[str]) -> None:
                     problems.append(f"ref field '{where}' needs 'to'")
                 elif f.to not in spec.entities and f.to not in BUILTIN_REFS:
                     problems.append(f"ref field '{where}' points at unknown entity '{f.to}'")
+            if f.type == "file" and f.name == "history":
+                problems.append(f"file field '{where}': the name is taken by the record's history")
             if f.type == "auto" and not f.prefix:
                 problems.append(f"auto field '{where}' needs a 'prefix'")
             if f.type != "ref" and f.to:
@@ -896,7 +914,60 @@ def _check_status_rule(spec: Spec, label: str, entity: str, when: dict, do: dict
 
 
 FORM_KINDS = {"create", "list", "signoff", "report"}
-REPORTS = {"overdue", "cost_per_site"}
+REPORT_TYPES = {"text", "number", "money", "date", "datetime", "bool"}
+SIGNATURE_KEYS = {"field", "set", "at"}
+
+
+def _check_reports(spec: Spec, problems: list[str]) -> None:
+    for name, columns in spec.reports.items():
+        for c, like in columns.items():
+            entity, _, fname = like.partition(".")
+            known = set(spec.entities.get(entity, {})) | ({"status"} if entity in spec.workflows else set())
+            if like not in REPORT_TYPES and fname not in known:
+                problems.append(f"report '{name}', column '{c}': '{like}' is neither a type "
+                                f"({', '.join(sorted(REPORT_TYPES))}) nor a field")
+
+
+def _check_signature(spec: Spec, label: str, form: dict, problems: list[str]) -> None:
+    """signature: {field, set?, at?}. The field is one the move needs: a file on the record itself,
+    or a ref to a record that holds the file and points back; `set` and `at` fill that record in."""
+    s, m = form.get("signature"), spec.moves.get(form.get("move"))
+    fields = spec.entities.get(form.get("entity"))
+    if m is None or fields is None:
+        return   # reported already
+    if m.entity != form["entity"]:
+        problems.append(f"{label}: move '{m.name}' is a move of {m.entity}, not {form['entity']}")
+        return
+    if not isinstance(s, dict) or set(s) - SIGNATURE_KEYS or "field" not in s \
+            or not isinstance(s.get("set") or {}, dict):
+        problems.append(f"{label}: signature takes field, and optionally set and at")
+        return
+    f = fields.get(s["field"])
+    if f is None or f.name not in m.needs:
+        problems.append(f"{label}: signature field '{s['field']}' is not a field move '{m.name}' needs")
+        return
+    if f.type == "file":
+        if set(s) != {"field"}:
+            problems.append(f"{label}: set and at go only with a signature held in another record")
+        return
+    holder = spec.entities.get(f.to) if f.type == "ref" else None
+    back = child_ref(spec, f.to, form["entity"]) if holder else None
+    files = [x.name for x in (holder or {}).values() if x.type == "file"]
+    if back is None or len(files) != 1:
+        problems.append(f"{label}: signature field '{f.name}' must be a file, or point at a record with one "
+                        f"file field and one field pointing back at {form['entity']}")
+        return
+    for name, value in (s.get("set") or {}).items():
+        x = holder.get(name)
+        if x is None or not (x.type in ("text", "long_text") or (x.type == "choice" and value in x.of)):
+            problems.append(f"{label}: signature cannot set {f.to}.{name} to '{value}'")
+    if "at" in s and (s["at"] not in holder or holder[s["at"]].type != "datetime"):
+        problems.append(f"{label}: signature at '{s['at']}' is not a datetime field of {f.to}")
+    given = {back, files[0], s.get("at"), *(s.get("set") or {})}
+    for x in holder.values():
+        if x.required and not x.computed and x.default is None and x.type != "auto" and x.name not in given \
+                and not (x.type == "ref" and x.to == "user"):
+            problems.append(f"{label}: signature leaves required {f.to}.{x.name} empty")
 
 
 def _check_forms(spec: Spec, problems: list[str]) -> None:
@@ -953,9 +1024,10 @@ def _check_forms(spec: Spec, problems: list[str]) -> None:
                 problems.append(f"{label}: unknown entity '{form.get('entity')}'")
             if form.get("move") not in moves:
                 problems.append(f"{label}: move '{form.get('move')}' is not a move")
+            _check_signature(spec, label, form, problems)
         if kind == "report":
             for r in form.get("reports") or []:
-                if r not in REPORTS:
+                if r not in spec.reports:
                     problems.append(f"{label}: unknown report '{r}'")
             if form.get("list"):
                 check_list(label, form["list"])

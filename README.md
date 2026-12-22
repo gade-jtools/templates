@@ -6,7 +6,7 @@ Design: the "Work orders pilot: engineering spec" doc and the "Business app temp
 
 ## Status
 
-Build steps 1 to 6 of 7 are done:
+Done so far:
 
 1. Tenant setup and Keycloak sign-in.
 2. The spec loader and its checks; tables created from `templates/work_orders.yaml`.
@@ -14,6 +14,8 @@ Build steps 1 to 6 of 7 are done:
 4. The workflow engine: moves and their checks, rules, the due-by clock and timers (`app/engine.py`).
 5. The screens: seven screens declared under `forms` in the spec and drawn by `web/app.js`.
 6. CSV import (dry run first, all or nothing) and export (`app/csv_io.py`).
+7. Reports: declared under `reports` in the spec, computed by the template's own Python
+   (`templates/work_orders/reports.py`), read-only and limited to what the caller may read (`app/reports.py`).
 
 Phase 2, started: `templates/approvals.yaml`, loaded together with Work orders (both must be applied together).
 

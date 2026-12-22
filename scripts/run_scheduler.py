@@ -75,13 +75,14 @@ def standing_in_today(conn, role: str | None) -> list[str]:
 def send_outbox(conn, t: Tenant, token: str, sender: str) -> int:
     sent = 0
     rows = conn.execute(
-        "SELECT o.id, n.to_user, n.to_role, n.message, n.entity, n.entity_id FROM email_outbox o JOIN notifications n "
+        "SELECT o.id, n.to_user, n.to_role, n.link_role, n.message, n.entity, n.entity_id "
+        "FROM email_outbox o JOIN notifications n "
         "ON n.id = o.notification_id WHERE o.sent_at IS NULL AND o.attempts < %s "
         "ORDER BY o.id FOR UPDATE OF o SKIP LOCKED LIMIT 50", (MAX_ATTEMPTS,)).fetchall()
     for r in rows:
         try:
             to = recipients(t, r["to_user"], r["to_role"], standing_in_today(conn, r["to_role"]))
-            link = link_for(t, r["entity"], r["entity_id"], r["to_role"])
+            link = link_for(t, r["entity"], r["entity_id"], r["to_role"] or r["link_role"])
             body = r["message"] + (f"\n\nOpen it (you will be asked to sign in): {link}" if link else "")
             if to:
                 resp = httpx.post(POSTMARK_URL, timeout=10, headers={

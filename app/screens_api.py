@@ -81,7 +81,8 @@ def build_screens_router(spec: Spec) -> APIRouter:
                 continue
             entities[ename] = {
                 "fields": {n: {"type": f.type, "required": f.required, "computed": f.computed,
-                               "of": list(f.of), "to": f.to, "default": f.default} for n, f in fields.items()},
+                               "of": [c for c in f.of if c not in f.internal],
+                               "to": f.to, "default": f.default} for n, f in fields.items()},
                 "can_create": perms.can(caller, "create", ename),
                 "can_update": perms.can(caller, "update", ename),
             }

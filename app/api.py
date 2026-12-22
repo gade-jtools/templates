@@ -105,8 +105,10 @@ def build_router(spec: Spec) -> APIRouter:
                         raise ValueError
                     return value
                 case "choice":
+                    if value in f.internal:
+                        raise HTTPException(422, f"{where} '{value}' is set by the system only")
                     if value not in f.of:
-                        raise HTTPException(422, f"{where} must be one of: {', '.join(f.of)}")
+                        raise HTTPException(422, f"{where} must be one of: {', '.join(c for c in f.of if c not in f.internal)}")
                     return value
                 case "number":
                     if isinstance(value, bool) or not isinstance(value, (int, float)):

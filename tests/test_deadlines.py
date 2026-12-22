@@ -8,7 +8,7 @@ from app.tenancy import tenant_by_slug
 from scripts import run_scheduler
 
 from .test_api import as_, world  # noqa: F401  (fixtures)
-from .test_engine import db, ok
+from .test_engine import db, ok, scheduled_job
 
 client = TestClient(app)
 
@@ -85,6 +85,27 @@ def test_role_emails_link_to_the_record(as_, world, monkeypatch):
     body = next(m["TextBody"] for m in sent if req["number"] in m["TextBody"])
     assert body.endswith(f"/?tenant=api-test#/approval_queue/{req['id']}")
     assert "sign in" in body
+
+
+def test_a_reminder_to_one_person_links_to_their_screen(as_, world, monkeypatch):
+    job = scheduled_job(as_, world)
+    with db() as c:
+        c.execute("UPDATE timers SET due_at = now() - interval '1 minute' WHERE entity_id = %s "
+                  "AND kind = 'remind_technician' AND NOT cancelled", (job["id"],))
+        Engine(SPEC).run_due_timers(c)
+        n = c.execute("SELECT to_user, link_role FROM notifications WHERE entity_id = %s AND to_user IS NOT NULL",
+                      (job["id"],)).fetchone()
+    assert n["to_user"] == world["uid"]("technician1") and n["link_role"] == "technician"
+
+    sent = []
+    monkeypatch.setattr(run_scheduler, "recipients", lambda *a, **k: ["technician1@example.test"])
+    monkeypatch.setattr(run_scheduler.httpx, "post", lambda url, **kw: (sent.append(kw["json"]), _Ok())[1])
+    with db() as c:
+        c.execute("UPDATE email_outbox SET sent_at = now() WHERE sent_at IS NULL AND notification_id NOT IN "
+                  "(SELECT id FROM notifications WHERE entity_id = %s)", (job["id"],))
+        run_scheduler.send_outbox(c, tenant_by_slug("api-test"), "token", "pilot@example.test")
+    body = next(m["TextBody"] for m in sent if "is due by" in m["TextBody"])
+    assert body.endswith(f"#/my_jobs/{job['id']}")
 
 
 class _Ok:

@@ -121,3 +121,31 @@ def test_new_required_field_on_a_table_with_rows_is_refused(db):
     newer = with_change(lambda r: r["entities"]["site"].update(code={"type": "text", "required": True}))
     with pytest.raises(schema.SchemaRefused, match="site.code"):
         schema.apply(db, newer)
+
+
+def test_removing_a_choice_still_in_use_is_refused(db):
+    schema.apply(db, both(WORK_ORDERS))
+    site = add_site(db)
+    db.execute("INSERT INTO work_order (title, site, priority, requester, created_by, updated_by) "
+               "VALUES ('x', %s, 'urgent', 'u', 't', 't')", (site,))
+    db.commit()
+
+    def drop_urgent(raw):
+        raw["entities"]["work_order"]["priority"]["of"].remove("urgent")
+    with pytest.raises(schema.SchemaRefused) as e:
+        schema.apply(db, with_change(drop_urgent))
+    assert any("no longer allow 'urgent'" in p and "ck_work_order_priority" in p for p in e.value.problems)
+
+
+def test_a_changed_default_is_applied(db):
+    schema.apply(db, both(WORK_ORDERS))
+
+    def high_by_default(raw):
+        raw["entities"]["work_order"]["priority"]["default"] = "high"
+    steps = schema.apply(db, with_change(high_by_default))
+    assert "default for work_order.priority" in [s.says for s in steps]
+    site = add_site(db)
+    row = db.execute("INSERT INTO work_order (title, site, requester, created_by, updated_by) "
+                     "VALUES ('x', %s, 'u', 't', 't') RETURNING priority", (site,)).fetchone()
+    assert row["priority"] == "high"
+    assert "default for work_order.priority" not in [s.says for s in schema.apply(db, with_change(high_by_default))]

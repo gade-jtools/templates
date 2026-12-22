@@ -200,3 +200,41 @@ def test_guard_must_name_a_setting_field_that_is_money():
     ap = yaml.safe_load(APPROVALS)
     ap["workflow"]["moves"][0]["guard"] = {"field": "title", "at_most": "approval_level1_limit"}
     assert any("must be money or a number" in p for p in problems_with(wo_raw(), ap))
+
+
+# -- request types -----------------------------------------------------------
+
+@contextlib.contextmanager
+def limit_for(kind: str, minor: int):
+    with db() as c:
+        c.execute("INSERT INTO tenant_config (key, value) VALUES ('approval_level1_limit_by_kind', %s) "
+                  "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value", (f'{{"{kind}": {minor}}}',))
+    try:
+        yield
+    finally:
+        with db() as c:
+            c.execute("DELETE FROM tenant_config WHERE key = 'approval_level1_limit_by_kind'")
+
+
+def test_each_type_can_have_its_own_level1_limit(as_, world):
+    with limit_for("expense", 10000):                       # expenses: 100.00; others keep 5,000.00
+        expense = client.post("/api/approval_request", headers=as_("requester1"),
+                              json={"title": "Taxi", "kind": "expense", "amount": 15000}).json()
+        purchase = client.post("/api/approval_request", headers=as_("requester1"),
+                               json={"title": "Keyboard", "kind": "purchase", "amount": 15000}).json()
+        expense = get(as_, "approver1", "approval_request", expense["id"])
+        purchase = get(as_, "approver1", "approval_request", purchase["id"])
+        assert "send_up" in expense["allowed_moves"] and "approve_request" not in expense["allowed_moves"]
+        assert "approve_request" in purchase["allowed_moves"] and "send_up" not in purchase["allowed_moves"]
+        r = decide(as_, "approver1", expense, "approve_request")
+        assert r.status_code == 409 and "100.00" in r.json()["detail"]
+
+
+def test_the_work_order_cost_type_is_for_the_system_only(as_, world):
+    r = client.post("/api/approval_request", headers=as_("requester1"),
+                    json={"title": "Sneaky", "kind": "work_order_cost", "amount": 100})
+    assert r.status_code == 422 and "set by the system only" in r.json()["detail"]
+    me = client.get("/api/_spec", headers=as_("requester1")).json()
+    assert me["entities"]["approval_request"]["fields"]["kind"]["of"] == ["purchase", "expense", "other"]
+    plain = client.post("/api/approval_request", headers=as_("requester1"), json={"title": "Pens", "amount": 500})
+    assert plain.json()["kind"] == "purchase"                 # the default

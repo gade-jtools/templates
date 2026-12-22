@@ -75,7 +75,8 @@ def read(conn) -> dict:
 
 def plan(current: dict, *, tz: str | None = None, days: str | None = None, hours: str | None = None,
          sla: dict[str, str] | None = None, cost_limit: str | None = None,
-         approval_limit: str | None = None, approval_remind: str | None = None,
+         approval_limit: str | None = None, approval_limits_for: dict[str, str] | None = None,
+         kinds: tuple[str, ...] = (), approval_remind: str | None = None,
          approval_escalate: str | None = None, remind_before: str | None = None, escalate_after: str | None = None) -> dict:
     """Return the settings that would change, checked; raise SettingsError on any bad value."""
     wh = dict(current.get("working_hours") or {})
@@ -106,6 +107,17 @@ def plan(current: dict, *, tz: str | None = None, days: str | None = None, hours
         changes["cost_limit"] = parse_money(cost_limit)
     if approval_limit is not None:
         changes["approval_level1_limit"] = parse_money(approval_limit)
+    if approval_limits_for:
+        unknown = set(approval_limits_for) - set(kinds)
+        if unknown:
+            raise SettingsError(f"approval limit: unknown type {', '.join(sorted(unknown))} (use {', '.join(kinds)})")
+        by_kind = dict(current.get("approval_level1_limit_by_kind") or {})
+        for kind, amount in approval_limits_for.items():
+            if amount.strip().lower() in ("", "default", "none"):
+                by_kind.pop(kind, None)          # back to the general limit
+            else:
+                by_kind[kind] = parse_money(amount)
+        changes["approval_level1_limit_by_kind"] = by_kind
     if approval_remind is not None:
         changes["approval_remind_after_minutes"] = parse_duration(approval_remind, day)
     if approval_escalate is not None:

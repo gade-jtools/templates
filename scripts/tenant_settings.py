@@ -30,6 +30,9 @@ def main() -> int:
                     help="due-by time for a priority, e.g. urgent=4h; repeat for each")
     ap.add_argument("--cost-limit", help="job cost that flags a work order, e.g. 1000 or 1000.50")
     ap.add_argument("--approval-limit", help="spend an approver may approve alone; above it a manager decides too")
+    ap.add_argument("--approval-limit-for", action="append", metavar="TYPE=AMOUNT",
+                    help="level-1 limit for one request type, e.g. expense=1000; TYPE=default goes back "
+                         "to the general limit; repeat for each")
     ap.add_argument("--approval-remind", help="remind approvers after a request waits this long, e.g. 1d")
     ap.add_argument("--approval-escalate", help="tell managers after a request waits this long, e.g. 2d")
     ap.add_argument("--remind-before", help="remind the technician this long before due-by, e.g. 60m")
@@ -47,11 +50,22 @@ def main() -> int:
         except ValueError:
             ap.error("--sla takes PRIORITY=DURATION, e.g. urgent=4h")
 
+    limits_for = None
+    if args.approval_limit_for:
+        try:
+            limits_for = dict(item.split("=", 1) for item in args.approval_limit_for)
+        except ValueError:
+            ap.error("--approval-limit-for takes TYPE=AMOUNT, e.g. expense=1000")
+    from app.main import SPEC
+    kind = SPEC.entities.get("approval_request", {}).get("kind")
+    kinds = tuple(c for c in kind.of if c not in kind.internal) if kind else ()
+
     with psycopg.connect(settings.dsn(t.db_name), row_factory=dict_row) as conn:
         current = ts.read(conn)
         try:
             changes = ts.plan(current, tz=args.tz, days=args.days, hours=args.hours, sla=sla,
                               cost_limit=args.cost_limit, approval_limit=args.approval_limit,
+                              approval_limits_for=limits_for, kinds=kinds,
                               approval_remind=args.approval_remind, approval_escalate=args.approval_escalate,
                               remind_before=args.remind_before,
                               escalate_after=args.escalate_after)

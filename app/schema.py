@@ -108,6 +108,23 @@ def _existing(conn: psycopg.Connection) -> dict[str, dict[str, str]]:
     return tables
 
 
+def _defaults(conn: psycopg.Connection, table: str) -> dict[str, str | None]:
+    rows = conn.execute("SELECT column_name, column_default FROM information_schema.columns "
+                        "WHERE table_schema = 'public' AND table_name = %s", (table,)).fetchall()
+    return {(r["column_name"] if isinstance(r, dict) else r[0]): (r["column_default"] if isinstance(r, dict) else r[1])
+            for r in rows}
+
+
+def _default_matches(current: str | None, f: Field) -> bool:
+    """Whether the column's stored default (e.g. 'purchase'::text) is the spec's default."""
+    if f.default is None:
+        return current is None
+    if current is None:
+        return False
+    want = str(f.default).lower() if isinstance(f.default, bool) else str(f.default)
+    return current.split("::")[0].strip("'") == want
+
+
 def _has_rows(conn: psycopg.Connection, table: str) -> bool:
     row = conn.execute(sql.SQL("SELECT EXISTS (SELECT 1 FROM {}) AS e").format(sql.Identifier(table))).fetchone()
     return bool(row["e"] if isinstance(row, dict) else row[0])
@@ -176,12 +193,27 @@ def plan(conn: psycopg.Connection, spec: Spec) -> list[Step]:
                         sql.Identifier(table), _column_def(table, f))))
                 elif have[f.name] != info:
                     problems.append(f"'{table}.{f.name}' would change type from {have[f.name]} to {info}")
+                elif f.type != "auto" and not _default_matches(_defaults(conn, table).get(f.name), f):
+                    new = (sql.SQL("SET DEFAULT {}").format(sql.Literal(f.default)) if f.default is not None
+                           else sql.SQL("DROP DEFAULT"))
+                    steps.append(Step(f"default for {table}.{f.name}", sql.SQL("ALTER TABLE {} ALTER COLUMN {} {}").format(
+                        sql.Identifier(table), sql.Identifier(f.name), new)))
 
         # Allowed values for choice fields and the workflow's status.
         checks = [(f.name, f.of) for f in fields.values() if f.type == "choice"]
         if is_wf:
             checks.append(("status", wf.states))
         for col, allowed in checks:
+            if have is not None and col in have:
+                # Rows still holding a value the spec no longer allows would make the change fail halfway.
+                left = [r["v"] if isinstance(r, dict) else r[0] for r in conn.execute(sql.SQL(
+                    "SELECT DISTINCT {c} AS v FROM {t} WHERE {c} IS NOT NULL AND NOT ({c} = ANY (%s))").format(
+                        c=sql.Identifier(col), t=sql.Identifier(table)), (list(allowed),))]
+                if left:
+                    problems.append(f"'{table}.{col}' would no longer allow {', '.join(map(repr, left))}, "
+                                    f"which rows still use; change those rows first, dropping the old rule "
+                                    f"ck_{table}_{col} in the same transaction (applying the spec adds it back)")
+                    continue
             name = f"ck_{table}_{col}"
             steps.append(Step(f"allowed values for {table}.{col}", sql.SQL(
                 "ALTER TABLE {t} DROP CONSTRAINT IF EXISTS {n}, ADD CONSTRAINT {n} CHECK ({c} = ANY ({v}))").format(

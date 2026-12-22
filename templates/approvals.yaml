@@ -8,7 +8,10 @@ entities:
   approval_request:
     number: { type: auto, prefix: AP- }
     title: { type: text, required: true }
-    kind: { type: choice, of: [spend, work_order_cost, other], default: spend }
+    # Purchase: buying goods or services. Expense: paying someone back. Work-order cost requests
+    # are raised by Work orders only. Each type may have its own level-1 limit (tenant settings).
+    kind: { type: choice, of: [purchase, expense, other, work_order_cost], default: purchase,
+            internal: [work_order_cost] }
     amount: { type: money, required: true }
     details: { type: long_text }
     requester: { type: ref, to: user, required: true }
@@ -30,7 +33,8 @@ entities:
 # name stand-ins of their own, and still cannot decide a request they raised.
 stand_ins: { entity: stand_in, role: approver, for: approver, by: stand_in, from: starts, until: ends }
 
-# Two levels: up to the tenant's approval_level1_limit an approver decides alone;
+# Two levels: up to the tenant's approval_level1_limit (or its limit for the request's type,
+# approval_level1_limit_by_kind) an approver decides alone;
 # above it the approver sends it on and a manager decides. Nobody decides their own request.
 workflow:
   entity: approval_request
@@ -38,9 +42,9 @@ workflow:
   initial: submitted
   moves:
     - { name: approve_request, label: Approve, from: submitted, to: approved, who: approver, not_by: requester,
-        guard: { field: amount, at_most: approval_level1_limit } }
+        guard: { field: amount, at_most: approval_level1_limit, per: kind } }
     - { name: send_up, label: Approve and send to a manager, from: submitted, to: level_2, who: approver,
-        not_by: requester, guard: { field: amount, over: approval_level1_limit } }
+        not_by: requester, guard: { field: amount, over: approval_level1_limit, per: kind } }
     - { name: approve_level2, label: Approve, from: level_2, to: approved, who: manager, not_by: requester }
     - { name: return_request, label: Return, from: submitted, to: returned, who: approver, not_by: requester,
         needs: [decision_note] }
@@ -77,14 +81,14 @@ forms:
     role: requester
     kind: create
     entity: approval_request
-    fields: [title, amount, details]
+    fields: [title, kind, amount, details]
 
   my_spend_requests:
     title: My spend requests
     role: requester
     kind: list
     entity: approval_request
-    columns: [number, title, status, amount, decision_note]
+    columns: [number, title, kind, status, amount, decision_note]
     actions: [resubmit]
 
   approval_queue:
@@ -93,7 +97,7 @@ forms:
     kind: list
     entity: approval_request
     filter: { status: submitted }
-    columns: [number, title, amount, subject_label, requester]
+    columns: [number, title, kind, amount, subject_label, requester]
     actions: [approve_request, send_up, return_request, reject_request]
 
   level2_queue:
@@ -102,7 +106,7 @@ forms:
     kind: list
     entity: approval_request
     filter: { status: level_2 }
-    columns: [number, title, amount, subject_label, requester]
+    columns: [number, title, kind, amount, subject_label, requester]
     actions: [approve_level2, reject_level2]
 
   name_stand_in:

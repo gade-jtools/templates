@@ -35,8 +35,8 @@ INSERT INTO tenant_config (key, value) VALUES
     ('working_hours', '{"days": [0, 1, 2, 3, 4], "start": "09:00", "end": "17:00", "tz": "UTC"}'),
     ('cost_limit', '100000'),                       -- minor units: 1,000.00
     ('approval_level1_limit', '500000'),            -- an approver alone decides up to 5,000.00 (decided)
-    ('approval_remind_after_minutes', '480'),       -- placeholder: undecided for 1 working day, remind
-    ('approval_escalate_after_minutes', '960'),     -- placeholder: undecided for 2 working days, tell managers
+    ('approval_remind_after_minutes', '480'),       -- undecided for 1 working day: remind (decided)
+    ('approval_escalate_after_minutes', '960'),     -- undecided for 2 working days: tell managers (decided)
     ('remind_before_minutes', '60'),                -- working minutes before due-by: remind the technician
     ('escalate_manager_after_minutes', '240')       -- working minutes after due-by: tell the manager
 ON CONFLICT (key) DO NOTHING;
@@ -65,6 +65,8 @@ CREATE TABLE IF NOT EXISTS notifications (
     read_at     timestamptz,
     CHECK (to_user IS NOT NULL OR to_role IS NOT NULL)
 );
+-- For a notification to one person: the role whose screen its email links to (e.g. technician).
+ALTER TABLE notifications ADD COLUMN IF NOT EXISTS link_role text;
 
 -- Emails waiting for the sender (Postmark). Written in the same transaction as the change.
 CREATE TABLE IF NOT EXISTS email_outbox (

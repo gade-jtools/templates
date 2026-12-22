@@ -52,6 +52,7 @@ class Field:
     self_: bool = False                # a user field always set to whoever writes the record
     differs_from: str | None = None    # must not equal that field (no standing in for yourself)
     not_before: str | None = None      # a date that may not be before that one
+    internal: tuple[str, ...] = ()     # choices only the system sets, e.g. work_order_cost
 
 
 @dataclass(frozen=True)
@@ -77,7 +78,7 @@ class Move:
     needs: tuple[str, ...] = ()
     label: str | None = None
     not_by: str | None = None          # a user field: that person may not make this move
-    guard: dict | None = None          # {field, at_most|over: tenant setting}: only when it holds
+    guard: dict | None = None          # {field, at_most|over: tenant setting, per?: choice field}: only when it holds
     unless_open: dict | None = None    # {entity, states}: refused while a linked record is in those states
     entity: str = ""                   # the workflow's entity, filled in when built
 
@@ -227,7 +228,7 @@ def _build(raw: dict, problems: list[str]) -> Spec:
                 problems.append(f"field '{where}' needs a type")
                 continue
             unknown = set(fdef) - {"type", "required", "unique", "computed", "default", "of", "to", "prefix",
-                                   "self", "differs_from", "not_before"}
+                                   "self", "differs_from", "not_before", "internal"}
             if unknown:
                 problems.append(f"field '{where}' has unknown keys: {', '.join(sorted(unknown))}")
             entities[ename][fname] = Field(
@@ -243,6 +244,7 @@ def _build(raw: dict, problems: list[str]) -> Spec:
                 self_=bool(fdef.get("self", False)),
                 differs_from=fdef.get("differs_from"),
                 not_before=fdef.get("not_before"),
+                internal=tuple(fdef.get("internal") or ()),
             )
 
     workflows: dict[str, Workflow] = {}
@@ -325,6 +327,8 @@ def _check_fields(spec: Spec, problems: list[str]) -> None:
                 problems.append(f"auto field '{where}' needs a 'prefix'")
             if f.type != "ref" and f.to:
                 problems.append(f"field '{where}' has 'to' but is not a ref")
+            if f.internal and not set(f.internal) <= set(f.of):
+                problems.append(f"field '{where}': internal values must be among its choices")
             if f.self_ and not (f.type == "ref" and f.to == "user"):
                 problems.append(f"field '{where}': only a user field can be 'self'")
             if f.differs_from is not None:
@@ -409,10 +413,12 @@ def _check_one_workflow(spec: Spec, wf: Workflow, problems: list[str]) -> None:
         if m.guard is not None:
             g = m.guard
             if not isinstance(g, dict) or g.get("field") not in fields or len(set(g) & {"at_most", "over"}) != 1 \
-                    or set(g) - {"field", "at_most", "over"}:
+                    or set(g) - {"field", "at_most", "over", "per"}:
                 problems.append(f"move '{m.name}': guard takes a field of {wf.entity} and one of at_most or over")
             elif fields[g["field"]].type not in ("money", "number"):
                 problems.append(f"move '{m.name}': guard field '{g['field']}' must be money or a number")
+            elif "per" in g and (g["per"] not in fields or fields[g["per"]].type != "choice"):
+                problems.append(f"move '{m.name}': guard 'per' must name a choice field of {wf.entity}")
         if m.unless_open is not None:
             u = m.unless_open
             other = spec.workflows.get(u.get("entity")) if isinstance(u, dict) else None

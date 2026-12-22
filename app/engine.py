@@ -294,6 +294,9 @@ class Engine:
             value = row.get(m.guard["field"]) or 0
             key = m.guard.get("at_most") or m.guard.get("over")
             limit = int(cfg.get(key, 0))
+            per = m.guard.get("per")
+            if per:   # e.g. approval_level1_limit_by_kind: {"expense": 100000}; other types use the general limit
+                limit = int((cfg.get(f"{key}_by_{per}") or {}).get(row.get(per), limit))
             if "at_most" in m.guard and value > limit:
                 return 409, f"over {money(limit)}: a manager must approve it too; send it on instead"
             if "over" in m.guard and value <= limit:
@@ -469,7 +472,8 @@ class Engine:
                     tech = conn.execute("SELECT \"user\" FROM technician WHERE id = %s",
                                         (row["technician"],)).fetchone() if row.get("technician") else None
                     if tech:
-                        self.notify(conn, entity, f"{label} is due by {due}", user=tech["user"], rid=row["id"])
+                        self.notify(conn, entity, f"{label} is due by {due}", user=tech["user"], rid=row["id"],
+                                    as_role="technician")
                 elif t["kind"] == "overdue_dispatcher":
                     self.notify(conn, entity, f"{label} is past its due-by ({due})", role="dispatcher", rid=row["id"])
                 elif t["kind"] == "escalate_manager":
@@ -481,9 +485,11 @@ class Engine:
         return fired
 
     def notify(self, conn, entity: str, message: str, user: str | None = None, role: str | None = None,
-               rid=None) -> None:
-        """An in-app notification plus an email waiting in the outbox, in the same transaction."""
+               rid=None, as_role: str | None = None) -> None:
+        """An in-app notification plus an email waiting in the outbox, in the same transaction.
+        For one person, `as_role` names the role whose screen the email links to."""
         n = conn.execute(
-            "INSERT INTO notifications (to_user, to_role, entity, entity_id, message) "
-            "VALUES (%s, %s, %s, %s, %s) RETURNING id", (user, role, entity, rid, message)).fetchone()
+            "INSERT INTO notifications (to_user, to_role, entity, entity_id, message, link_role) "
+            "VALUES (%s, %s, %s, %s, %s, %s) RETURNING id",
+            (user, role, entity, rid, message, role or as_role)).fetchone()
         conn.execute("INSERT INTO email_outbox (notification_id) VALUES (%s)", (n["id"],))

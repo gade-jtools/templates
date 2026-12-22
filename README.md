@@ -24,12 +24,19 @@ Phase 2, started: `templates/approvals.yaml`, loaded together with Work orders (
   If it is rejected, the job goes on hold with the reason and dispatchers are told; resuming asks again.
 - `approval_level1_limit` is 5,000.00 (decided). Change it per tenant with
   `scripts.tenant_settings <tenant> --approval-limit <amount> --apply`.
+- Request types: purchase, expense or other (work-order cost requests are raised by Work orders only).
+  A type can have its own level-1 limit, e.g. `--approval-limit-for expense=1000`
+  (`expense=default` goes back to the general limit); types without one use the general limit.
 - Deadlines: a request waiting for a decision reminds the people who decide it after
   `approval_remind_after_minutes` of working time, and tells managers after
-  `approval_escalate_after_minutes` (placeholders: 1 and 2 working days). Change them with
+  `approval_escalate_after_minutes` (decided: 1 and 2 working days). Change them with
   `scripts.tenant_settings <tenant> --approval-remind 1d --approval-escalate 2d --apply`.
-- Emails to a role end with a link to the record on that role's screen. Opening it needs the
-  usual sign-in; following the link decides nothing.
+- Emails end with a link to the record on the recipient's screen (a role's, or for one person,
+  such as a technician's due-by reminder, their role's). Opening it needs the usual sign-in;
+  following the link decides nothing.
+- Changing a choice field's allowed values while rows still use a removed one is refused by
+  `apply_spec`: relabel those rows first, dropping the old `ck_<table>_<field>` rule in the same
+  transaction. Changed defaults are applied.
 - Stand-ins: an approver names someone to stand in for a date range ("Name a stand-in").
   On those days (tenant time zone) the stand-in has the approver role: screens, emails and moves,
   work orders included. A stand-in cannot name stand-ins, and still cannot decide their own request.

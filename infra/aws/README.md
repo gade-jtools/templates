@@ -12,7 +12,7 @@ Nothing here has been applied yet. `terraform apply` creates billable resources.
 | Sign-in | Keycloak 26.4 on Fargate | Admin console only from `admin_cidrs` |
 | Databases | RDS PostgreSQL 17, one server | Platform, Keycloak and one database per tenant; SSL required; deletion protection on |
 | Files | S3 bucket, private, encrypted, versioned | One prefix per tenant; app uses its task role, no keys |
-| Secrets | Secrets Manager | Database password, Keycloak admin password (setup tasks only), Keycloak lookup secret (app and scheduler), Postmark token (if given) |
+| Secrets | Secrets Manager | Database password, Keycloak admin password (setup tasks only), Keycloak lookup secret (app and scheduler), Keycloak manage secret (app and setup tasks), Postmark token (if given) |
 | Logs | CloudWatch `/ecs/work-orders`, 30 days | |
 
 ## You need
@@ -49,8 +49,10 @@ The Keycloak service restarts until step 3 has created its database; that is exp
 infra/aws/bin/run_task.sh python -m scripts.create_tenant pilot-it "IT support pilot"
 infra/aws/bin/run_task.sh python -m scripts.apply_spec pilot-it
 
-# 5. People: create the pilot's users in Keycloak (realm t-pilot-it) from an admin_cidrs address,
-#    at https://<auth_host>/admin, and give each one a role. The admin password is in Secrets Manager:
+# 5. The first admin, who adds everyone else on the app's People page. Task output is kept in the logs, so
+#    no password is printed: set a temporary one for them in Keycloak (realm t-pilot-it) from an admin_cidrs
+#    address, at https://<auth_host>/admin. Keycloak's own admin password is in Secrets Manager:
+infra/aws/bin/run_task.sh python -m scripts.add_admin pilot-it USERNAME EMAIL FIRST LAST
 aws secretsmanager get-secret-value --secret-id "$(terraform -chdir=infra/aws output -raw keycloak_admin_secret)" \
   --query SecretString --output text
 
@@ -65,6 +67,8 @@ infra/aws/bin/run_task.sh python -m scripts.tenant_settings pilot-it --tz Europe
 ```
 
 People then sign in at `https://<app_host>/?tenant=pilot-it`.
+
+The image has the kernel only. For the pilot, build one on top that copies its templates in, and set `spec_paths`.
 
 ## Later deploys
 

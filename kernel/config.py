@@ -23,6 +23,12 @@ class Settings:
     # The admin login above is for the setup scripts alone.
     lookup_client_id: str = os.getenv("KEYCLOAK_LOOKUP_CLIENT", "platform-lookup")
     lookup_secret: str = os.getenv("KEYCLOAK_LOOKUP_SECRET", "lookup-dev")
+    # The admin pages use this client: it may also manage users in tenant realms, for every tenant, so
+    # guard its secret like the database password. Outside a local stack it must be set; without it
+    # people cannot be managed in the app.
+    manage_client_id: str = os.getenv("KEYCLOAK_MANAGE_CLIENT", "platform-manage")
+    manage_secret: str | None = os.getenv("KEYCLOAK_MANAGE_SECRET") or (
+        "manage-dev" if os.getenv("KEYCLOAK_URL", "http://localhost:18080").startswith("http://localhost:") else None)
     # Dev only: lets the test script sign in with a password. Off in production.
     allow_password_grant: bool = os.getenv("ALLOW_PASSWORD_GRANT", "true") == "true"
 

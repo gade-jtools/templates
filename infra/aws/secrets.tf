@@ -38,3 +38,18 @@ resource "aws_secretsmanager_secret_version" "keycloak_lookup" {
   secret_id     = aws_secretsmanager_secret.keycloak_lookup.id
   secret_string = random_password.keycloak_lookup.result
 }
+
+# The admin pages sign in to Keycloak with this; it may manage users in every tenant's realm.
+resource "random_password" "keycloak_manage" {
+  length  = 40
+  special = false
+}
+
+resource "aws_secretsmanager_secret" "keycloak_manage" {
+  name_prefix = "${var.name}-keycloak-manage-"
+}
+
+resource "aws_secretsmanager_secret_version" "keycloak_manage" {
+  secret_id     = aws_secretsmanager_secret.keycloak_manage.id
+  secret_string = random_password.keycloak_manage.result
+}

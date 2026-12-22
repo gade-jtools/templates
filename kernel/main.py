@@ -6,11 +6,12 @@ from fastapi import FastAPI
 
 from . import reports as reports_mod
 from . import spec as spec_mod
+from .admin import build_admin_router
 from .api import build_router
 from .notifications import build_notifications_router
-from .screens_api import build_screens_router, names
+from .screens_api import build_screens_router, forget_name, names
 from .search import build_search_router
-from .auth import Caller, CallerDep, use_roles
+from .auth import ADMIN, Caller, CallerDep, use_roles
 
 # The deployment's templates: comma-separated spec files, combined and checked as one; the first
 # names the app. The kernel ships none: without any it runs with no records or screens of its own.
@@ -19,7 +20,7 @@ SPEC_PATHS = [Path(p.strip()) for p in os.getenv("SPEC_PATHS", "").split(",") if
 # Read and check the specs at start-up: a spec that fails its checks stops the app starting.
 SPEC = spec_mod.load_all(SPEC_PATHS)
 REPORTS = reports_mod.load(SPEC, SPEC_PATHS)     # the templates' own report code
-ROLES = list(SPEC.roles)     # every role the loaded templates define
+ROLES = [*SPEC.roles, ADMIN]     # every role the loaded templates define, and the kernel's own
 use_roles(ROLES)
 
 app = FastAPI(title="Application platform kernel", version="0.6.0")
@@ -49,6 +50,7 @@ def public_config() -> dict:
 
 
 # Generated routes come last so "me", "notifications", "files", "reports" and "_spec" are never read as entity names.
+app.include_router(build_admin_router(SPEC, ROLES, names, forget_name))
 app.include_router(build_notifications_router(SPEC))
 app.include_router(build_search_router(SPEC, names))
 app.include_router(build_screens_router(SPEC, REPORTS))

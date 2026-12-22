@@ -110,36 +110,38 @@ def ensure_realm(t: Tenant) -> None:
                 print(f"  client {settings.client_id}: addresses updated")
 
 
-def ensure_lookup_access(t: Tenant) -> None:
-    """The platform-lookup client (master realm) may view users and role members in this tenant's realm, nothing more."""
+VIEW = ("view-users", "query-users", "view-realm")
+
+
+def ensure_service_access(t: Tenant, client_id: str, secret: str, may: tuple[str, ...]) -> None:
+    """A service account of the platform's (in the master realm) holds these user roles in this tenant's realm, nothing more."""
     with keycloak_admin() as kc:
-        found = kc.get("/master/clients", params={"clientId": settings.lookup_client_id}).json()
+        found = kc.get("/master/clients", params={"clientId": client_id}).json()
         if not found:
-            kc.post("/master/clients", json={
-                "clientId": settings.lookup_client_id,
+            _create(kc, "/master/clients", {
+                "clientId": client_id,
                 "publicClient": False,
                 "serviceAccountsEnabled": True,
                 "standardFlowEnabled": False,
                 "directAccessGrantsEnabled": False,
-                "secret": settings.lookup_secret,
-            }).raise_for_status()
-            found = kc.get("/master/clients", params={"clientId": settings.lookup_client_id}).json()
-            print(f"  client {settings.lookup_client_id}: created")
+                "secret": secret,
+            }, f"client {client_id}")      # "already there" if another tenant's setup just made it
+            found = kc.get("/master/clients", params={"clientId": client_id}).json()
         client = found[0]
-        if client.get("secret") and client["secret"] != settings.lookup_secret:
-            kc.put(f"/master/clients/{client['id']}", json={**client, "secret": settings.lookup_secret}).raise_for_status()
-            print(f"  client {settings.lookup_client_id}: secret updated")
+        if client.get("secret") and client["secret"] != secret:
+            kc.put(f"/master/clients/{client['id']}", json={**client, "secret": secret}).raise_for_status()
+            print(f"  client {client_id}: secret updated")
         sa = kc.get(f"/master/clients/{client['id']}/service-account-user").json()
         # In the master realm each tenant realm is managed through a client named "<realm>-realm".
         mgmt = kc.get("/master/clients", params={"clientId": f"{t.realm}-realm"}).json()[0]
-        wanted = [kc.get(f"/master/clients/{mgmt['id']}/roles/{name}").json() for name in ("view-users", "query-users", "view-realm")]
+        wanted = [kc.get(f"/master/clients/{mgmt['id']}/roles/{name}").json() for name in may]
         have = {r["name"] for r in kc.get(f"/master/users/{sa['id']}/role-mappings/clients/{mgmt['id']}").json()}
         missing = [r for r in wanted if r["name"] not in have]
         if missing:
             kc.post(f"/master/users/{sa['id']}/role-mappings/clients/{mgmt['id']}", json=missing).raise_for_status()
-            print(f"  {settings.lookup_client_id}: may view users in {t.realm}")
+            print(f"  {client_id}: may {', '.join(r['name'] for r in missing)} in {t.realm}")
         else:
-            print(f"  {settings.lookup_client_id}: access to {t.realm} already there")
+            print(f"  {client_id}: access to {t.realm} already there")
 
 
 def ensure_storage(t: Tenant) -> None:
@@ -178,7 +180,11 @@ def main() -> int:
     ensure_platform_schema()
     ensure_database(t)
     ensure_realm(t)
-    ensure_lookup_access(t)
+    ensure_service_access(t, settings.lookup_client_id, settings.lookup_secret, VIEW)
+    if settings.manage_secret:
+        ensure_service_access(t, settings.manage_client_id, settings.manage_secret, (*VIEW, "manage-users"))
+    else:
+        print("  KEYCLOAK_MANAGE_SECRET is not set: people cannot be managed in the app")
     ensure_storage(t)
     if register(t):
         audit(t, "system", "tenant.created", entity="tenant", entity_id=t.slug,

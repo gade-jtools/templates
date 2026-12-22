@@ -11,6 +11,16 @@ body { margin: 0; }
 nav { display: flex; gap: 4px; flex-wrap: wrap; flex: 1; }
 nav a { padding: 6px 10px; border-radius: 6px; color: var(--ink); text-decoration: none; font-size: 14px; }
 nav a[aria-current="page"] { background: var(--accent); color: var(--accent-ink); }
+button.sure { background: var(--bad); border-color: var(--bad); color: #fff; }
+fieldset { border: 1px solid var(--line); border-radius: 6px; margin: 0; padding: 8px 12px; display: flex; flex-wrap: wrap; gap: 4px 16px; }
+legend { font-size: 13px; font-weight: 600; }
+label.check { display: flex; align-items: center; gap: 6px; font-weight: 400; font-size: 14px; }
+summary { cursor: pointer; font-size: 14px; font-weight: 600; }
+details.card > :not(summary) { margin-top: 12px; }
+.notes summary { font-weight: 400; font-size: 13px; color: var(--quiet); }
+.filters { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 12px; }
+.scroll { overflow-x: auto; }
+.secret { font-size: 16px; padding: 4px 8px; background: #eef1f4; border-radius: 4px; user-select: all; }
 .find input { width: 180px; padding: 6px 10px; }
 .hits .status { margin-left: 6px; }
 .hits a { color: var(--accent); }
@@ -54,6 +64,12 @@ canvas.sign { width: 100%; max-width: 560px; height: 200px; border: 1px solid va
 #toast { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); background: var(--ink); color: #fff;
          padding: 10px 14px; border-radius: 8px; font-size: 14px; display: none; max-width: 90vw; }
 #toast.show { display: block; }
+/* Too narrow for one row: the menu takes a row of its own under the rest. */
+@media (max-width: 900px) {
+  .bar { flex-wrap: wrap; }
+  .bar nav { order: 1; flex: 1 0 100%; }
+  .bar .find { margin-left: auto; }
+}
 @media (max-width: 640px) {
   th.hide-sm, td.hide-sm { display: none; }
   main { padding: 12px 8px 60px; }

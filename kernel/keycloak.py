@@ -3,8 +3,11 @@
 keycloak_admin(): full admin, for the setup scripts only (realms, clients, roles).
 keycloak_lookup(): the platform-lookup service account, for the running app and
 scheduler. create_tenant grants it view-users in each tenant realm and nothing else.
+keycloak_manage(): the platform-manage service account, for the admin pages only. It may also
+manage users in each tenant realm.
 """
 import httpx
+from fastapi import HTTPException
 
 from .config import settings
 
@@ -28,14 +31,10 @@ def keycloak_admin() -> httpx.Client:
     )
 
 
-def keycloak_lookup() -> httpx.Client:
+def _service(client_id: str, secret: str) -> httpx.Client:
     r = httpx.post(
         f"{settings.keycloak_url}/realms/master/protocol/openid-connect/token",
-        data={
-            "grant_type": "client_credentials",
-            "client_id": settings.lookup_client_id,
-            "client_secret": settings.lookup_secret,
-        },
+        data={"grant_type": "client_credentials", "client_id": client_id, "client_secret": secret},
         timeout=10,
     )
     r.raise_for_status()
@@ -44,6 +43,16 @@ def keycloak_lookup() -> httpx.Client:
         headers={"Authorization": f"Bearer {r.json()['access_token']}"},
         timeout=10,
     )
+
+
+def keycloak_lookup() -> httpx.Client:
+    return _service(settings.lookup_client_id, settings.lookup_secret)
+
+
+def keycloak_manage() -> httpx.Client:
+    if not settings.manage_secret:
+        raise HTTPException(503, "managing people is not set up here: KEYCLOAK_MANAGE_SECRET is missing")
+    return _service(settings.manage_client_id, settings.manage_secret)
 
 
 def display_name(user: dict) -> str:

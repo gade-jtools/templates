@@ -505,18 +505,160 @@ async function screenRecord(entity, id) {
   return screenDetail({ entity, columns: Object.keys(fieldsOf(entity)), children: SPEC.workflows[entity] ? under : [], own: true }, id);
 }
 
+// ---------- admin: people, settings and the audit log ----------
+const ADMIN_PAGES = { _people: ["People", screenPeople], _settings: ["Settings", screenSettings], _audit: ["Audit log", screenAudit] };
+const labelled = (text, el) => h("label", {}, text, el);
+// Runs a form's work: its button is off meanwhile, and a refusal shows under the fields.
+function onSubmit(form, err, work) {
+  form.addEventListener("submit", async ev => {
+    ev.preventDefault(); err.textContent = "";
+    const btn = form.querySelector("button[type=submit]"); btn.disabled = true;
+    try { await work(); } catch (e) { err.textContent = e.message; } finally { btn.disabled = false; }
+  });
+  return form;
+}
+const errorLine = () => h("p", { class: "error", role: "alert" });
+
+// A button that asks once more before it acts: the first click only changes its wording, for a few seconds.
+function twice(label, sure, work) {
+  let armed = null;
+  const rest = () => { clearTimeout(armed); armed = null; b.textContent = label; b.className = ""; };
+  const b = h("button", { type: "button", onclick: async () => {
+    if (!armed) { b.textContent = sure; b.className = "sure"; armed = setTimeout(rest, 5000); return; }
+    rest(); b.disabled = true;
+    try { await work(); } catch (e) { toast(e.message); } finally { b.disabled = false; }
+  } }, label);
+  return b;
+}
+
+async function screenPeople() {
+  const { items, roles } = await api("/_admin/people");
+  const note = h("div"), body = h("tbody"), filter = h("input", { type: "search", "aria-label": "Filter people", placeholder: "Filter by name, email or role" });
+  // Shown here only; it is not kept anywhere, so leaving the page loses it.
+  const showPassword = (p, pw) => { note.replaceChildren(h("div", { class: "card", role: "status" },
+    h("p", {}, "Temporary password for ", h("b", {}, p.username), ": ", h("code", { class: "secret" }, pw)),
+    h("p", { class: "quiet" }, "It is shown only now. Pass it on safely; they choose their own when they first sign in."))); note.scrollIntoView({ block: "center" }); };
+  const roleBoxes = held => h("fieldset", {}, h("legend", {}, "Roles"), roles.map(r => h("label", { class: "check" },
+    h("input", { type: "checkbox", name: "role", value: r.name, checked: held.includes(r.name) }), human(r.name))));
+  const text = (name, value, type = "text", more = {}) => h("input", { name, type, value, required: true, maxlength: 255, autocomplete: "off", ...more });
+  const read = f => ({ ...Object.fromEntries([...f.querySelectorAll("input:not([type=checkbox])")].map(i => [i.name, i.value.trim()])),
+    roles: [...f.querySelectorAll("[name=role]:checked")].map(i => i.value) });
+
+  function line(p) {
+    const cell = h("td", {}), you = p.id === SPEC.user_id;
+    const tr = h("tr", {}, h("td", {}, p.name, you ? " (you)" : "", h("div", { class: "quiet" }, p.username)), h("td", {}, p.email),
+      h("td", {}, p.roles.map(human).join(", ") || h("span", { class: "quiet" }, "None")),
+      h("td", {}, p.enabled ? "Can sign in" : h("span", { class: "late" }, "Blocked")), cell);
+    const change = async json => { const n = await api(`/_admin/people/${p.id}`, { method: "PATCH", json }); Object.assign(p, n); tr.replaceWith(line(p)); toast(`${n.name} saved`); };
+    const box = h("div");
+    cell.append(h("div", { class: "actions" },
+      h("button", { type: "button", onclick: () => {
+        if (box.firstChild) return box.replaceChildren();
+        const err = errorLine();
+        const f = h("form", { class: "inline" }, labelled("First name", text("first_name", p.first_name)), labelled("Last name", text("last_name", p.last_name)),
+          labelled("Email", text("email", p.email, "email")), roleBoxes(p.roles), err, h("div", { class: "actions" }, h("button", { class: "primary", type: "submit" }, "Save")));
+        box.replaceChildren(onSubmit(f, err, () => change(read(f))));
+      } }, "Edit"),
+      // Not for yourself: a new password ends your own session, and blocking yourself your access.
+      you ? null : twice("New password", "Replace their password?", async () => showPassword(p, (await api(`/_admin/people/${p.id}/password`, { method: "POST" })).temporary_password)),
+      you ? null : twice(p.enabled ? "Block" : "Unblock", p.enabled ? "Block their sign-in?" : "Let them sign in?", () => change({ enabled: !p.enabled }))), box);
+    return tr;
+  }
+  const draw = () => { const q = filter.value.trim().toLowerCase();
+    body.replaceChildren(...items.filter(p => [p.name, p.username, p.email, ...p.roles.map(human)].join(" ").toLowerCase().includes(q)).map(line)); };
+  filter.addEventListener("input", draw); draw();
+
+  const err = errorLine();
+  const add = h("form", { class: "fields" }, labelled("Username", text("username", "", "text", { minlength: 3, maxlength: 100 })), labelled("First name", text("first_name", "")),
+    labelled("Last name", text("last_name", "")), labelled("Email", text("email", "", "email")), roleBoxes([]), err,
+    h("div", { class: "actions" }, h("button", { class: "primary", type: "submit" }, "Add")));
+  onSubmit(add, err, async () => {
+    const { temporary_password, ...p } = await api("/_admin/people", { method: "POST", json: read(add) });
+    items.push(p); items.sort((a, b) => a.name.localeCompare(b.name)); add.reset(); draw(); showPassword(p, temporary_password);
+  });
+  const may = r => r.about || Object.entries(r.may).filter(([, v]) => v.length).map(([k, v]) => `${k}: ${v.map(x => human(x).toLowerCase()).join(", ")}`).join("; ") || "nothing yet";
+  return [note, h("details", { class: "card" }, h("summary", {}, "Add a person"), add),
+    h("details", { class: "card" }, h("summary", {}, "What each role may do"), h("ul", {}, roles.map(r => h("li", {}, h("b", {}, human(r.name)), ` · ${may(r)}`)))),
+    h("p", {}, filter), h("div", { class: "scroll" }, h("table", {}, h("thead", {}, h("tr", {}, ["Name", "Email", "Roles", "Sign-in", ""].map(t => h("th", {}, t)))), body)),
+    h("p", { class: "quiet" }, "Someone blocked, or who loses a role, can keep a page that is already open for up to five minutes.")];
+}
+
+async function screenSettings() {
+  const { calendar, settings } = await api("/_admin/settings");
+  // Sends only what was changed, so nothing else is written.
+  function form(title, about, fields, toBody) {
+    const err = errorLine(), inputs = fields.map(([name, label, value, hint, optional]) => [name, h("input", { name, value, required: !optional, placeholder: hint, "data-was": value }), label]);
+    const f = h("form", { class: "fields card" }, h("h2", {}, title), about ? h("p", { class: "quiet" }, about) : null, inputs.map(([, el, label]) => labelled(label, el)), err,
+      h("div", { class: "actions" }, h("button", { class: "primary", type: "submit" }, "Save")));
+    return onSubmit(f, err, async () => {
+      const changed = inputs.filter(([, el]) => el.value.trim() !== el.dataset.was).map(([n, el]) => [n, el.value.trim()]);
+      if (!changed.length) { err.textContent = "Nothing has changed."; return; }
+      await api("/_admin/settings", { method: "PATCH", json: toBody(Object.fromEntries(changed)) });
+      toast("Settings saved"); render();
+    });
+  }
+  const hint = s => s.type === "money" ? "1000.00" : "90m, 4h or 1d";
+  // Named by what it is for, which the template says; its own name is for scripts.
+  const about = s => s.about ? human(s.about) : human(s.name);
+  const fields = settings.flatMap(s => s.choices
+    ? s.choices.map(c => [`${s.name}.${c}`, `${about(s)}: ${human(c).toLowerCase()}`, s.value[c], s.partial ? "Default" : hint(s), s.partial])
+    : [[s.name, about(s), s.value, hint(s), false]]);
+  return [h("p", { class: "quiet" }, "Changes apply from now on. Times already worked out for existing records stay as they are."),
+    form("Working calendar", null, [["tz", "Time zone", calendar.tz, "Europe/London"], ["days", "Working days", calendar.days, "mon-fri"], ["hours", "Working hours", calendar.hours, "09:00-17:00"]], b => b),
+    settings.length ? form("Application settings", "Times are working time: 90m, 4h, or 1d for one working day.", fields, sets => ({ sets })) : null];
+}
+
+async function screenAudit() {
+  const action = h("select", { name: "action" }, h("option", { value: "" }, "Everything")), since = h("input", { type: "date", name: "since" }), until = h("input", { type: "date", name: "until" });
+  const list = h("ul", { class: "notes" }), err = errorLine();
+  const older = h("button", { type: "button", onclick: () => more().catch(e => toast(e.message)) }, "Show older");
+  const plain = v => v == null ? "" : Array.isArray(v) ? v.map(plain).join(", ") || "none" : typeof v === "object"
+    ? Object.entries(v).map(([k, x]) => `${human(k).toLowerCase()} ${plain(x)}`).join(", ") : v === true ? "yes" : v === false ? "no" : String(v);
+  function line(r) {
+    const keys = [...new Set([...Object.keys(r.before || {}), ...Object.keys(r.after || {})])].filter(k => plain(r.before?.[k]) !== plain(r.after?.[k]));
+    const kind = r.entity ? human(r.entity.replace(/^_/, "")) : "";
+    const on = !r.entity ? null : r.subject || (SPEC.entities[r.entity]?.can_read && r.entity_id
+      ? h("a", { href: recordLink(r.entity, r.entity_id) }, kind) : `${kind}${r.entity_id ? ` ${r.entity_id.slice(0, 8)}` : ""}`);
+    const what = r.hidden ? h("p", { class: "quiet" }, `Fields: ${r.fields.map(human).join(", ") || "none"}. Your roles do not let you see what was in this record.`)
+      : keys.length ? h("ul", {}, keys.map(k => h("li", {}, h("b", {}, `${human(k)}: `), plain(r.before?.[k]), r.before && k in r.before ? " → " : "", plain(r.after?.[k])))) : null;
+    return h("li", {}, h("div", {}, h("b", {}, human(r.action.replace(/\./g, " "))), on ? [" · ", on].map(x => x instanceof Node ? x : document.createTextNode(x)) : null,
+      h("time", { datetime: r.at }, `${showAs({ type: "datetime" }, r.at)} · ${r.actor === "system" ? "the system" : r.actor}`),
+      what ? h("details", {}, h("summary", {}, "Details"), what) : null));
+  }
+  let last = null, asked = 0;
+  async function more() {
+    const mine = asked, q = new URLSearchParams();
+    for (const el of [action, since, until]) if (el.value) q.set(el.name, el.value);
+    if (last) q.set("before", last);
+    const page = await api(`/_admin/audit?${q}`);
+    if (mine !== asked) return;                       // the filter changed while this was on its way
+    if (action.options.length === 1) action.append(...page.actions.map(a => h("option", { value: a }, human(a.replace(/\./g, " ")))));
+    if (!last && !page.items.length) list.append(h("li", {}, "Nothing here."));
+    list.append(...page.items.map(line));
+    if (page.items.length) last = page.items.at(-1).id;
+    older.hidden = !page.more;
+  }
+  for (const el of [action, since, until]) el.addEventListener("change", async () => {
+    asked++; last = null; err.textContent = ""; list.replaceChildren();
+    try { await more(); } catch (e) { err.textContent = e.message; }
+  });
+  await more();
+  return [h("div", { class: "filters" }, labelled("What happened", action), labelled("From", since), labelled("To", until)), err, list, older];
+}
+
 // ---------- shell ----------
 async function render() {
   const [, name, id, rid] = (location.hash || "").split("/");
   const names = Object.keys(SPEC.forms), notes = name === NOTES;
-  const special = { [NOTES]: () => screenNotes(), [FIND]: () => screenFind(decodeURIComponent(id || "")), [RECORD]: () => screenRecord(id, rid) }[name];
+  const special = { [NOTES]: () => screenNotes(), [FIND]: () => screenFind(decodeURIComponent(id || "")), [RECORD]: () => screenRecord(id, rid) }[name]
+    || (SPEC.admin && Object.hasOwn(ADMIN_PAGES, name || "") ? ADMIN_PAGES[name][1] : null);
   SPEC.current = names.includes(name) ? name : names[0];
   for (const a of document.querySelectorAll("#nav a")) {
-    if (!special && a.dataset.name === SPEC.current) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
+    if (a.dataset.name === (special ? name : SPEC.current)) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
   }
   if (notes) $bell.setAttribute("aria-current", "page"); else { $bell.removeAttribute("aria-current"); checkBell(); }
   if (!SPEC.current && !special) { $main.replaceChildren(h("p", {}, "You have no screens. Ask an admin for a role.")); return; }
-  const form = special ? { title: { [NOTES]: "Notifications", [FIND]: "Search", [RECORD]: human(id || "Record") }[name] } : SPEC.forms[SPEC.current];
+  const form = special ? { title: { [NOTES]: "Notifications", [FIND]: "Search", [RECORD]: human(id || "Record") }[name] || ADMIN_PAGES[name][0] } : SPEC.forms[SPEC.current];
   $main.replaceChildren(h("p", { class: "quiet" }, "Loading…"));
   try {
     const body = special ? await special() : id && form.kind === "list" ? await screenDetail(form, id) : await kinds[form.kind](form);
@@ -548,7 +690,10 @@ async function start() {
     SPEC = await api("/_spec");
     SPEC.user_id = (await api("/me")).user_id;
   } catch (e) { if (e.message !== "signing in") $main.replaceChildren(h("p", { class: "error" }, e.message)); return; }
-  document.getElementById("nav").replaceChildren(...Object.entries(SPEC.forms).map(([n, f]) => h("a", { href: `#/${n}`, "data-name": n }, f.title || human(n))));
+  document.getElementById("nav").replaceChildren(...Object.entries(SPEC.forms).map(([n, f]) => h("a", { href: `#/${n}`, "data-name": n }, f.title || human(n))),
+    ...(SPEC.admin ? Object.entries(ADMIN_PAGES).map(([n, [title]]) => h("a", { href: `#/${n}`, "data-name": n }, title)) : []));
+  // Someone who is only an admin starts on their own pages.
+  if (SPEC.admin && !Object.keys(SPEC.forms).length && !location.hash) history.replaceState(null, "", "#/_people");
   const covering = (SPEC.standing_in_for || []).map(s => `standing in for ${s.name} until ${new Date(s.until + "T00:00").toLocaleDateString()}`);
   document.getElementById("who").replaceChildren(...[`${SPEC.username} · ${SPEC.tenant}`,
     covering.length ? h("span", { class: "quiet" }, ` · ${covering.join("; ")}`) : null,

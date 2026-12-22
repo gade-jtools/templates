@@ -7,11 +7,12 @@ set and timers already scheduled keep the values they were computed with.
 """
 import json
 import re
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
-_DURATION = re.compile(r"^(\d+)\s*([mhd]?)$")
+_DURATION = re.compile(r"^([0-9]{1,6})\s*([mhd]?)$")
+_MONEY = re.compile(r"^-?[0-9]{1,13}(\.[0-9]+)?$")
 _HHMM = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
 
 
@@ -61,13 +62,27 @@ def parse_duration(text: str, day_minutes: int) -> int:
 
 def parse_money(text: str, what: str = "amount") -> int:
     """'1000' or '1,000.00' -> minor units (100000)."""
-    try:
-        v = Decimal(text.replace(",", ""))
-    except InvalidOperation:
-        raise SettingsError(f"{what}: '{text}' is not an amount") from None
+    if not _MONEY.match(text.replace(",", "")):
+        raise SettingsError(f"{what}: '{text}' is not an amount")
+    v = Decimal(text.replace(",", ""))
     if v <= 0 or v != v.quantize(Decimal("0.01")):
         raise SettingsError(f"{what}: must be above 0, with at most 2 decimals")
     return int(v * 100)
+
+
+def show_money(value: int | None) -> str:
+    return "" if value is None else f"{value / 100:.2f}"
+
+
+def show_duration(minutes: int | None) -> str:
+    """Working minutes as parse_duration reads them back. Never in days: a day's length can change."""
+    if minutes is None:
+        return ""
+    return f"{minutes // 60}h" if minutes % 60 == 0 else f"{minutes}m"
+
+
+def show_days(days: list[int]) -> str:
+    return ",".join(DAYS[d] for d in days)
 
 
 def read(conn) -> dict:
@@ -95,7 +110,7 @@ def plan(current: dict, spec, *, tz: str | None = None, days: str | None = None,
     if tz is not None:
         try:
             ZoneInfo(tz)
-        except (ZoneInfoNotFoundError, ValueError):
+        except (ZoneInfoNotFoundError, ValueError, OSError):
             raise SettingsError(f"time zone: '{tz}' is not a time zone like Europe/London") from None
         wh["tz"] = tz
     if days is not None:

@@ -39,7 +39,7 @@ def test_durations_use_the_working_day():
     assert ts.parse_duration("4h", 480) == 240
     assert ts.parse_duration("1d", 480) == 480
     assert ts.parse_duration("1d", 510) == 510
-    for bad in ["0h", "-1h", "1w", "h"]:
+    for bad in ["0h", "-1h", "1w", "h", "9" * 5000]:
         with pytest.raises(ts.SettingsError):
             ts.parse_duration(bad, 480)
 
@@ -47,7 +47,7 @@ def test_durations_use_the_working_day():
 def test_money():
     assert ts.parse_money("1,000") == 100000
     assert ts.parse_money("1000.50") == 100050
-    for bad in ["0", "abc", "10.001"]:
+    for bad in ["0", "abc", "10.001", "-5", "NaN", "1e999999", "9" * 30, ""]:
         with pytest.raises(ts.SettingsError):
             ts.parse_money(bad)
 
@@ -155,3 +155,14 @@ def test_applying_the_spec_adds_missing_settings_only(api_tenant):
         assert "add setting approval_remind_after_minutes = 480 (default)" in says
         assert not any("cost_limit" in s for s in says)          # a tenant's own value is kept
         conn.rollback()
+
+
+def test_values_are_shown_as_they_can_be_typed():
+    for minutes in (1, 90, 60, 480):
+        assert ts.parse_duration(ts.show_duration(minutes), 480) == minutes
+    assert ts.parse_money(ts.show_money(100050)) == 100050
+    assert ts.parse_days(ts.show_days([0, 2, 6])) == [0, 2, 6]
+    assert ts.show_money(None) == ts.show_duration(None) == ""
+    for tz in ("Europe", "../etc/passwd", "", "Mars/Base"):
+        with pytest.raises(ts.SettingsError):
+            ts.plan(CURRENT, SPEC, tz=tz)

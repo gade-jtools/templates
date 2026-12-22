@@ -20,7 +20,7 @@ from fastapi.responses import PlainTextResponse, Response
 from psycopg.rows import dict_row
 
 from . import csv_io
-from .auth import Caller, CallerDep  # noqa: F401
+from .auth import ADMIN, Caller, CallerDep  # noqa: F401
 from .standins import caller_dep
 from .config import settings
 from .permissions import Permissions
@@ -34,6 +34,10 @@ FILE_TYPES = {"image/png": ".png", "image/jpeg": ".jpg", "application/pdf": ".pd
 
 _NAMES: dict[tuple[str, str], tuple[float, str]] = {}  # (realm, user id) -> (fetched at, name)
 _NAMES_TTL = 300
+
+
+def forget_name(realm: str, user_id: str) -> None:
+    _NAMES.pop((realm, user_id), None)
 
 
 def names(realm: str, ids: list[str]) -> dict[str, str]:
@@ -102,7 +106,7 @@ def build_screens_router(spec: Spec, reports: dict[str, Callable]) -> APIRouter:
                                     for s in caller.standing_in_for],
                 "template": spec.template, "version": spec.version, "tenant": caller.tenant.slug,
                 "username": caller.username, "roles": sorted(caller.roles),
-                "forms": forms, "entities": entities, "moves": moves,
+                "admin": ADMIN in caller.roles, "forms": forms, "entities": entities, "moves": moves,
                 "workflows": {e: list(wf.states) for e, wf in spec.workflows.items()}}
 
     @router.get("/_people")

@@ -28,6 +28,7 @@ Done so far:
 9. Search (`kernel/search.py`): one box over every kind of record the caller may read, by number, text, amount,
    linked site or asset, and people's names. Plain Postgres: under 0.3 s with 100,000 jobs on a laptop.
    A record opens on the person's list screen for it, or else on a page of its own.
+10. Admin pages (`kernel/admin.py`): people and their roles, settings, and the audit log.
 
 The two larger examples: `examples/approvals/template.yaml`, loaded together with Work orders (both must be applied together).
 
@@ -90,7 +91,7 @@ Local stand-ins for AWS: Postgres for RDS, S3Mock for S3. Settings come from env
 | Part | Name for tenant `pilot-it` |
 | --- | --- |
 | Database | `tenant_pilot_it`, its own database on the shared server |
-| Keycloak realm | `t-pilot-it`, with roles requester, approver, dispatcher, technician, manager and client `work-orders-web` |
+| Keycloak realm | `t-pilot-it`, with roles requester, approver, dispatcher, technician, manager (from its templates), admin (the kernel's) and client `work-orders-web` |
 | File storage | prefix `tenants/pilot-it/` in one bucket |
 | Registry | a row in `tenants` in the `platform` database |
 
@@ -123,7 +124,7 @@ setting a tenant does not have yet at its default, and never changes a value the
 | `approval_remind_after_minutes` | Approvals | 1d (decided) |
 | `approval_escalate_after_minutes` | Approvals | 2d (decided) |
 
-Change them with `scripts.tenant_settings`, which checks every value, shows the change, and writes
+An admin changes them on the Settings page. Or use `scripts.tenant_settings`, which checks every value, shows the change, and writes
 only with `--apply` (one audit entry per change). Amounts like `1000` or `1,000.50`; durations are
 working time: `90m`, `4h`, or `1d` (one working day, from the working hours).
 
@@ -141,6 +142,24 @@ The setup scripts use Keycloak's admin login. The running app and scheduler neve
 as the `platform-lookup` service account (`KEYCLOAK_LOOKUP_SECRET`), which `create_tenant` allows to
 view users and role members in each tenant realm and nothing else. It cannot read client secrets,
 change users or realms, or see the master realm.
+
+The app's People page uses a second account, `platform-manage` (`KEYCLOAK_MANAGE_SECRET`), which may also
+manage users in each tenant realm. It can change who signs in for every tenant, so guard its secret like the
+database password; only the app and the setup tasks get it, never the scheduler. Without the secret the app
+runs, but its People page and any change to settings say that they are not set up.
+
+## Admins
+
+`admin` is the kernel's one role: a tenant's people, settings and audit log (`kernel/admin.py`). It gives no
+access to business records, and the audit log hides what was in those from an admin whose other roles may not
+read them. Workflows are in the templates and cannot be changed here. Make a tenant's first admin with
+
+```sh
+.venv/bin/python -m scripts.add_admin pilot-it ada ada@example.com Ada Lovelace
+```
+
+and they add everyone else. New people get a temporary password, shown once, to change at first sign-in. A tenant
+set up earlier needs `scripts.create_tenant` run again first (safe to repeat), for the role and the account.
 
 ## Loading the pilot's data
 

@@ -12,6 +12,8 @@ from fastapi import Depends, HTTPException, Request
 from .config import settings
 from .tenancy import Tenant, tenant_by_realm
 
+# The kernel's one role: a tenant's own people, settings and audit log (kernel/admin.py).
+ADMIN = "admin"
 ISSUER_PREFIX = f"{settings.keycloak_url}/realms/"
 
 

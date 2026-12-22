@@ -787,6 +787,8 @@ def _related_entity(spec: Spec, entity: str, need: str) -> str | None:
 
 def _check_roles(spec: Spec, problems: list[str]) -> None:
     moves = set(spec.moves)
+    if "admin" in spec.roles:
+        problems.append("role 'admin' is the kernel's own (kernel/admin.py); give the template's role another name")
     for role, grants in spec.roles.items():
         if not isinstance(grants, dict):
             problems.append(f"role '{role}' must be a mapping")

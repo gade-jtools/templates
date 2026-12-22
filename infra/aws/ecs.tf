@@ -40,7 +40,7 @@ resource "aws_iam_role_policy" "execution_secrets" {
     Statement = [{
       Effect   = "Allow"
       Action   = ["secretsmanager:GetSecretValue"]
-      Resource = concat([aws_secretsmanager_secret.db.arn, aws_secretsmanager_secret.keycloak_admin.arn, aws_secretsmanager_secret.keycloak_lookup.arn], aws_secretsmanager_secret.postmark[*].arn)
+      Resource = concat([aws_secretsmanager_secret.db.arn, aws_secretsmanager_secret.keycloak_admin.arn, aws_secretsmanager_secret.keycloak_lookup.arn, aws_secretsmanager_secret.keycloak_manage.arn], aws_secretsmanager_secret.postmark[*].arn)
     }]
   })
 }
@@ -89,6 +89,9 @@ locals {
     { name = "KEYCLOAK_LOOKUP_SECRET", valueFrom = aws_secretsmanager_secret.keycloak_lookup.arn },
   ], [for s in aws_secretsmanager_secret.postmark : { name = "POSTMARK_SERVER_TOKEN", valueFrom = s.arn }])
 
+  # Managing people: for the app's admin pages and the setup tasks, not the scheduler.
+  manage_secret = [{ name = "KEYCLOAK_MANAGE_SECRET", valueFrom = aws_secretsmanager_secret.keycloak_manage.arn }]
+
   logs = {
     logDriver = "awslogs"
     options = {
@@ -117,7 +120,7 @@ resource "aws_ecs_task_definition" "app" {
     essential        = true
     portMappings     = [{ containerPort = 8010 }]
     environment      = local.app_environment
-    secrets          = local.app_secrets
+    secrets          = concat(local.app_secrets, local.manage_secret)
     logConfiguration = merge(local.logs, { options = merge(local.logs.options, { "awslogs-stream-prefix" = "app" }) })
   }])
 }
@@ -142,7 +145,7 @@ resource "aws_ecs_task_definition" "admin" {
     essential   = true
     command     = ["python", "-m", "scripts.init_platform"]
     environment = concat(local.app_environment, [{ name = "KEYCLOAK_ADMIN", value = "admin" }])
-    secrets = concat(local.app_secrets, [
+    secrets = concat(local.app_secrets, local.manage_secret, [
       { name = "KEYCLOAK_ADMIN_PASSWORD", valueFrom = aws_secretsmanager_secret.keycloak_admin.arn },
     ])
     logConfiguration = merge(local.logs, { options = merge(local.logs.options, { "awslogs-stream-prefix" = "admin" }) })

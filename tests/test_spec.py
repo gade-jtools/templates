@@ -221,3 +221,9 @@ def test_records_are_called_by_title_or_name_or_first_required_text():
     s = both(WORK_ORDERS.read_text())
     assert [spec.name_field(s, e) for e in ("work_order", "site", "asset", "time_entry")] \
         == ["title", "name", "serial", None]
+
+
+def test_the_admin_role_is_the_kernels_own():
+    raw = base()
+    raw["roles"]["admin"] = {"read": ["all"]}
+    assert any("'admin' is the kernel's own" in p for p in refused(raw))

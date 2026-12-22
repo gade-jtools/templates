@@ -36,6 +36,16 @@ NAME = r"^[a-z][a-z0-9_]{0,40}$"
 TIME_FROM_NOW = re.compile(r"^now \+ (\w+)\((\w+)\)$")
 
 
+# A rule's request_approval, and what its title and details may mention as {word}.
+REQUEST_KEYS = {"entity", "state", "unless", "kind", "asked_by", "title", "details"}
+REQUEST_WORDS = {"record", "number", "total", "limit"}
+
+
+def fill(text: str, words: dict[str, str]) -> str:
+    """Put words in place of their {name}, in one pass, so braces in a word stay as they are."""
+    return re.sub(r"\{(\w+)\}", lambda m: words.get(m.group(1), m.group(0)), text)
+
+
 class SpecError(Exception):
     def __init__(self, problems: list[str]):
         super().__init__("spec refused:\n  - " + "\n  - ".join(problems))
@@ -834,6 +844,8 @@ def _check_rules(spec: Spec, problems: list[str]) -> None:
             elif not {"subject_type", "subject_id", "subject_label", "amount", "title", "requester"} \
                     <= set(spec.entities[other.entity]):
                 problems.append(f"{label}: {other.entity} lacks the fields an approval request needs")
+            else:
+                _check_request_options(spec, label, entity, ra, problems)
         key = f"{entity}.{trigger}" if trigger else f"{entity}.<cost>"
         triggers.setdefault(key, set()).add(f"{entity}.{target}")
 
@@ -847,6 +859,22 @@ def _check_rules(spec: Spec, problems: list[str]) -> None:
 
     for start in list(triggers):
         visit(start, [start])
+
+
+def _check_request_options(spec: Spec, label: str, entity: str, ra: dict, problems: list[str]) -> None:
+    fields = spec.entities[ra["entity"]]
+    unknown = set(ra) - REQUEST_KEYS
+    if unknown:
+        problems.append(f"{label}: request_approval has unknown keys: {', '.join(sorted(unknown))}")
+    if "kind" in ra and ("kind" not in fields or ra["kind"] not in fields["kind"].of):
+        problems.append(f"{label}: request_approval kind '{ra['kind']}' is not a kind of {ra['entity']}")
+    if "asked_by" in ra and mine_target(spec, entity, ra["asked_by"]) is None:
+        problems.append(f"{label}: asked_by '{ra['asked_by']}' holds neither a sign-in nor a person record")
+    if "details" in ra and "details" not in fields:
+        problems.append(f"{label}: {ra['entity']} has no details field")
+    for key in ("title", "details"):
+        for word in sorted(set(re.findall(r"\{(\w+)\}", str(ra.get(key, "")))) - REQUEST_WORDS):
+            problems.append(f"{label}: request_approval {key} uses unknown word '{{{word}}}'")
 
 
 def _check_status_rule(spec: Spec, label: str, entity: str, when: dict, do: dict, problems: list[str]) -> None:

@@ -111,10 +111,15 @@ rules:
   - name: flag_over_cost_limit
     when: { entity: work_order, cost: { over: cost_limit } }
     # Over the limit while work is under way: ask Approvals, unless a request is already
-    # live or approved. A rejected request puts the job on hold (below); resuming asks again.
+    # live or approved. The technician doing the work asks, or without one whoever raised the job.
+    # A rejected request puts the job on hold (below); resuming asks again.
     do: { flag: cost_limit_exceeded,
           request_approval: { entity: approval_request, state: submitted,
-                              unless: [submitted, level_2, returned, approved] } }
+                              unless: [submitted, level_2, returned, approved],
+                              kind: work_order_cost, asked_by: technician,
+                              title: "Cost over limit: {record}",
+                              details: "Parts and time on {number} come to {total}, over the limit of {limit}.
+                                The job cannot be completed until this is approved." } }
   - name: hold_when_cost_rejected
     when: { entity: approval_request, status: rejected }
     do: { subject_move: hold, note_from: decision_note, notify_role: dispatcher }

@@ -181,3 +181,20 @@ def test_a_time_rule_needs_a_setting_for_that_field():
         raw = base()
         raw["rules"][0]["do"]["to"] = to
         assert any("is not a duration setting per work_order." in p for p in refused(raw)), to
+
+
+def test_approval_request_options_are_checked():
+    cases = [
+        ({"kind": "gift"}, "'gift' is not a kind of approval_request"),
+        ({"asked_by": "site"}, "neither a sign-in nor a person record"),
+        ({"title": "Over by {excess}"}, "unknown word '{excess}'"),
+        ({"colour": "red"}, "unknown keys: colour"),
+    ]
+    for change, says in cases:
+        raw = base()
+        raw["rules"][1]["do"]["request_approval"].update(change)
+        assert any(says in p for p in refused(raw)), says
+
+
+def test_filled_in_words_are_not_filled_again():
+    assert spec.fill("{record}: {limit}", {"record": "Fix {limit} sign", "limit": "5.00"}) == "Fix {limit} sign: 5.00"

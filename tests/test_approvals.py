@@ -70,6 +70,10 @@ def test_overspend_raises_one_request_and_the_job_waits(as_, world):
     assert req["status"] == "submitted" and req["amount"] == 120000
     assert req["subject_type"] == "work_order" and req["subject_label"] == job["number"]
     assert req["requester"] == world["uid"]("technician1")  # who is spending, not who reported the fault
+    assert req["kind"] == "work_order_cost"
+    assert req["title"] == f"Cost over limit: {job['number']} \u201c{job['title']}\u201d"
+    assert req["details"] == (f"Parts and time on {job['number']} come to 1,200.00, over the limit of 1,000.00. "
+                              "The job cannot be completed until this is approved.")
 
     with db() as c:
         told = c.execute("SELECT to_role, message FROM notifications WHERE entity = 'approval_request' "

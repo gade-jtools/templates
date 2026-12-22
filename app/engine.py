@@ -224,23 +224,21 @@ class Engine:
                                 "AND status = ANY(%s) LIMIT 1").format(sql.Identifier(target)),
                         (entity, str(row["id"]), list(ra.get("unless") or ()))).fetchone():
             return
-        # Who is asking: the technician doing the work, else whoever raised the job.
-        requester = row.get("created_by")
-        if row.get("technician"):
-            tech = conn.execute('SELECT "user" FROM technician WHERE id = %s', (row["technician"],)).fetchone()
-            if tech and tech["user"]:
-                requester = tech["user"]
+        # Who is asking: the person in the asked_by field, else whoever created the record.
+        asked_by = self._person(conn, entity, row, ra["asked_by"]) if ra.get("asked_by") else None
+        words = {"record": self._label(row), "number": row.get("number") or entity,
+                 "total": money(total), "limit": money(limit)}
         values = {
-            "title": f"Cost over limit: {self._label(row)}",
-            "kind": "work_order_cost" if entity == "work_order" else "other",
+            "title": spec_mod.fill(ra.get("title") or "Over the limit: {record}", words),
             "amount": total,
-            "details": f"Parts and time on {row.get('number') or entity} come to {money(total)}, "
-                       f"over the limit of {money(limit)}. The job cannot be completed until this is approved.",
-            "requester": requester,
+            "requester": asked_by or row.get("created_by"),
             "subject_type": entity, "subject_id": str(row["id"]), "subject_label": row.get("number"),
             "status": ra.get("state") or self.spec.workflows[target].initial,
         }
-        values = {k: v for k, v in values.items() if k == "status" or k in self.spec.entities[target]}
+        if ra.get("kind"):
+            values["kind"] = ra["kind"]
+        if ra.get("details"):
+            values["details"] = spec_mod.fill(ra["details"], words)
         names = ["created_by", "updated_by", *values]
         new = conn.execute(
             sql.SQL("INSERT INTO {} ({}) VALUES ({}) RETURNING *").format(

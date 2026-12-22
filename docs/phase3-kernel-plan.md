@@ -1,6 +1,6 @@
 # Phase 3: pull the shared kernel out of the two templates
 
-Status: steps 1 to 6 done (2026-12-21); 34 mentions left in 3 files. Written against commit 8508208 (109 tests).
+Status: steps 1 to 7 done (2026-12-21); 30 mentions left in 2 files. Written against commit 8508208 (109 tests).
 
 ## Goal
 
@@ -59,7 +59,9 @@ Each step keeps every test passing and is its own commit.
    field, which now names its setting: `now + sla_minutes(priority)`. The screens learn the
    clock field from the spec. Timer names are unchanged, so timers already pending still
    fire. Removed 25 mentions; `test_engine.py` is unchanged.
-7. **Approval request options.** Removes item 3.
+7. **Approval request options (done).** A rule's `request_approval` takes `kind`, `asked_by` (a
+   field holding a sign-in or a person record; else whoever created the record asks), and the
+   request's `title` and `details` wording. Removed the last 4 mentions in `engine.py`.
 8. **Report extension point.** A template can ship Python reports. The kernel runs them
    inside the tenant's transaction, with the caller's permissions. The two manager reports
    move into `templates/work_orders/`. Removes item 5 and the rest of 8. This is the first

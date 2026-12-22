@@ -8,10 +8,6 @@ ALLOWED is empty. See docs/phase3-kernel-plan.md.
 from .kernel_boundary import mentions
 
 ALLOWED = {
-    "app/engine.py": {
-        "technician": 3,
-        "work_order": 1
-    },
     "app/screens_api.py": {
         "attachment": 3,
         "due_by": 3,

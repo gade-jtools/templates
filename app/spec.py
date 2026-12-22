@@ -1,4 +1,8 @@
-"""Loads a template spec and checks it. A spec that fails any check is refused whole.
+"""Loads template specs and checks them. A spec that fails any check is refused whole.
+
+Several template files load together (load_all): their records, workflows, rules,
+roles and screens are combined, and checked as one, so one template's rules may
+name another's records. Names may not clash across templates, move names included.
 
 Checks:
 - every field has a known type, and choices and refs are complete
@@ -47,6 +51,9 @@ class Field:
     prefix: str | None = None
 
 
+MOVE_KEYS = {"name", "from", "to", "who", "needs", "label", "not_by", "guard", "unless_open"}
+
+
 @dataclass(frozen=True)
 class Move:
     name: str
@@ -54,6 +61,11 @@ class Move:
     dst: str
     who: str
     needs: tuple[str, ...] = ()
+    label: str | None = None
+    not_by: str | None = None          # a user field: that person may not make this move
+    guard: dict | None = None          # {field, at_most|over: tenant setting}: only when it holds
+    unless_open: dict | None = None    # {entity, states}: refused while a linked record is in those states
+    entity: str = ""                   # the workflow's entity, filled in when built
 
 
 @dataclass(frozen=True)
@@ -69,7 +81,7 @@ class Spec:
     template: str
     version: str
     entities: dict[str, dict[str, Field]]
-    workflow: Workflow | None
+    workflows: dict[str, Workflow]     # entity -> its workflow
     rules: list[dict]
     roles: dict[str, dict[str, list[str]]]
     events: list[str]
@@ -80,28 +92,85 @@ class Spec:
     def digest(self) -> str:
         return hashlib.sha256(self.source.encode()).hexdigest()[:16]
 
+    @property
+    def moves(self) -> dict[str, Move]:
+        """Every move by name; names are unique across templates."""
+        return {m.name: m for wf in self.workflows.values() for m in wf.moves}
+
+    def workflow_of(self, entity: str) -> Workflow | None:
+        return self.workflows.get(entity)
+
 
 def load(path: str | Path) -> Spec:
-    text = Path(path).read_text()
-    return parse(text)
+    return parse(Path(path).read_text())
+
+
+def load_all(paths) -> Spec:
+    return parse_many([Path(p).read_text() for p in paths])
 
 
 def parse(text: str) -> Spec:
-    try:
-        raw = yaml.safe_load(text)
-    except yaml.YAMLError as e:
-        raise SpecError([f"not valid YAML: {e}"])
-    if not isinstance(raw, dict):
-        raise SpecError(["spec must be a mapping"])
+    return parse_many([text])
+
+
+def parse_many(texts: list[str]) -> Spec:
+    raws = []
+    for text in texts:
+        try:
+            raw = yaml.safe_load(text)
+        except yaml.YAMLError as e:
+            raise SpecError([f"not valid YAML: {e}"])
+        if not isinstance(raw, dict):
+            raise SpecError(["spec must be a mapping"])
+        raws.append(raw)
 
     problems: list[str] = []
-    spec = _build(raw, problems)
+    spec = _build(_combine(raws, problems), problems)
     if not problems:
         _check(spec, problems)
     if problems:
         raise SpecError(list(dict.fromkeys(problems)))
-    spec.source = text
+    spec.source = "\n---\n".join(texts)
     return spec
+
+
+def _combine(raws: list[dict], problems: list[str]) -> dict:
+    """Merge template files into one raw spec; a name defined twice is a problem."""
+    if len(raws) == 1:
+        raw = dict(raws[0])
+        raw["workflows"] = [raw["workflow"]] if raw.get("workflow") else []
+        _default_rule_entity(raw)
+        return raw
+    out: dict = {"template": "+".join(str(r.get("template", "")) for r in raws),
+                 "version": "+".join(str(r.get("version", "")) for r in raws),
+                 "entities": {}, "workflows": [], "rules": [], "roles": {}, "events": [], "forms": {}}
+    for raw in raws:
+        for key in ("template", "version", "entities"):
+            if key not in raw:
+                problems.append(f"missing top-level '{key}'")
+        _default_rule_entity(raw)
+        for key in ("entities", "forms"):
+            for name, value in (raw.get(key) or {}).items():
+                if name in out[key]:
+                    problems.append(f"{key[:-1] if key == 'forms' else 'entity'} '{name}' is defined in two templates")
+                out[key][name] = value
+        if raw.get("workflow"):
+            out["workflows"].append(raw["workflow"])
+        out["rules"] += list(raw.get("rules") or [])
+        out["events"] += list(raw.get("events") or [])
+        for role, grants in (raw.get("roles") or {}).items():
+            merged = out["roles"].setdefault(role, {})
+            for k, items in (grants or {}).items() if isinstance(grants, dict) else ():
+                merged[k] = list(dict.fromkeys([*merged.get(k, []), *(items or [])]))
+    return out
+
+
+def _default_rule_entity(raw: dict) -> None:
+    """A rule without 'entity' watches its own template's workflow entity."""
+    default = (raw.get("workflow") or {}).get("entity")
+    for rule in raw.get("rules") or []:
+        if isinstance(rule, dict) and isinstance(rule.get("when"), dict) and default:
+            rule["when"].setdefault("entity", default)
 
 
 # -- building ---------------------------------------------------------------
@@ -148,17 +217,25 @@ def _build(raw: dict, problems: list[str]) -> Spec:
                 prefix=fdef.get("prefix"),
             )
 
-    workflow = None
-    if wf := raw.get("workflow"):
+    workflows: dict[str, Workflow] = {}
+    for wf in raw.get("workflows") or []:
+        entity = wf.get("entity", "")
         moves = []
         for i, m in enumerate(wf.get("moves") or []):
             missing = {"name", "from", "to", "who"} - set(m)
             if missing:
-                problems.append(f"workflow move {i + 1} is missing {', '.join(sorted(missing))}")
+                problems.append(f"{entity} move {i + 1} is missing {', '.join(sorted(missing))}")
                 continue
-            moves.append(Move(m["name"], m["from"], m["to"], m["who"], tuple(m.get("needs") or ())))
-        workflow = Workflow(
-            entity=wf.get("entity", ""),
+            unknown = set(m) - MOVE_KEYS
+            if unknown:
+                problems.append(f"move '{m['name']}' has unknown keys: {', '.join(sorted(unknown))}")
+            moves.append(Move(m["name"], m["from"], m["to"], m["who"], tuple(m.get("needs") or ()),
+                              label=m.get("label"), not_by=m.get("not_by"), guard=m.get("guard"),
+                              unless_open=m.get("unless_open"), entity=entity))
+        if entity in workflows:
+            problems.append(f"entity '{entity}' has two workflows")
+        workflows[entity] = Workflow(
+            entity=entity,
             states=tuple(wf.get("states") or ()),
             initial=wf.get("initial", ""),
             moves=tuple(moves),
@@ -168,7 +245,7 @@ def _build(raw: dict, problems: list[str]) -> Spec:
         template=str(raw.get("template", "")),
         version=str(raw.get("version", "")),
         entities=entities,
-        workflow=workflow,
+        workflows=workflows,
         rules=list(raw.get("rules") or []),
         roles=dict(raw.get("roles") or {}),
         events=list(raw.get("events") or []),
@@ -209,9 +286,14 @@ def _check_fields(spec: Spec, problems: list[str]) -> None:
 
 
 def _check_workflow(spec: Spec, problems: list[str]) -> None:
-    wf = spec.workflow
-    if wf is None:
-        return
+    names = [m.name for wf in spec.workflows.values() for m in wf.moves]
+    for n in dict.fromkeys(n for n in names if names.count(n) > 1):
+        problems.append(f"move name '{n}' is used twice; move names are unique across templates")
+    for wf in spec.workflows.values():
+        _check_one_workflow(spec, wf, problems)
+
+
+def _check_one_workflow(spec: Spec, wf: Workflow, problems: list[str]) -> None:
     if wf.entity not in spec.entities:
         problems.append(f"workflow entity '{wf.entity}' is not an entity")
         return
@@ -222,10 +304,28 @@ def _check_workflow(spec: Spec, problems: list[str]) -> None:
         problems.append(f"workflow initial state '{wf.initial}' is not a state")
 
     fields = spec.entities[wf.entity]
-    names = [m.name for m in wf.moves]
-    if len(set(names)) != len(names):
-        problems.append("workflow has a move name listed twice")
     for m in wf.moves:
+        if m.not_by is not None and not (m.not_by in fields and fields[m.not_by].type == "ref"
+                                         and fields[m.not_by].to == "user"):
+            problems.append(f"move '{m.name}': not_by '{m.not_by}' must be a user field of {wf.entity}")
+        if m.guard is not None:
+            g = m.guard
+            if not isinstance(g, dict) or g.get("field") not in fields or len(set(g) & {"at_most", "over"}) != 1 \
+                    or set(g) - {"field", "at_most", "over"}:
+                problems.append(f"move '{m.name}': guard takes a field of {wf.entity} and one of at_most or over")
+            elif fields[g["field"]].type not in ("money", "number"):
+                problems.append(f"move '{m.name}': guard field '{g['field']}' must be money or a number")
+        if m.unless_open is not None:
+            u = m.unless_open
+            other = spec.workflows.get(u.get("entity")) if isinstance(u, dict) else None
+            if other is None:
+                problems.append(f"move '{m.name}': unless_open names no workflow entity")
+            else:
+                for s in u.get("states") or ():
+                    if s not in other.states:
+                        problems.append(f"move '{m.name}': unless_open names unknown state '{s}'")
+                if not {"subject_type", "subject_id"} <= set(spec.entities[other.entity]):
+                    problems.append(f"move '{m.name}': {other.entity} needs subject_type and subject_id fields")
         for s in (m.src, m.dst):
             if s not in states:
                 problems.append(f"move '{m.name}' uses unknown state '{s}'")
@@ -264,7 +364,7 @@ def _related_entity(spec: Spec, entity: str, need: str) -> str | None:
 
 
 def _check_roles(spec: Spec, problems: list[str]) -> None:
-    moves = {m.name for m in spec.workflow.moves} if spec.workflow else set()
+    moves = set(spec.moves)
     for role, grants in spec.roles.items():
         if not isinstance(grants, dict):
             problems.append(f"role '{role}' must be a mapping")
@@ -289,11 +389,14 @@ def _check_rules(spec: Spec, problems: list[str]) -> None:
     for i, rule in enumerate(spec.rules):
         label = rule.get("name") or f"rule {i + 1}"
         when, do = rule.get("when") or {}, rule.get("do") or {}
-        entity = when.get("entity") or (spec.workflow.entity if spec.workflow else None)
+        entity = when.get("entity")
         if entity not in spec.entities:
             problems.append(f"{label}: unknown entity '{entity}'")
             continue
         fields = spec.entities[entity]
+        if "status" in when:
+            _check_status_rule(spec, label, entity, when, do, problems)
+            continue
         trigger = when.get("field")
         if trigger is not None and trigger not in fields:
             problems.append(f"{label}: watches unknown field '{trigger}'")
@@ -317,6 +420,16 @@ def _check_rules(spec: Spec, problems: list[str]) -> None:
             problems.append(f"{label}: a cost condition takes only 'over'")
         if do.get("flag") and fields[target].type != "bool":
             problems.append(f"{label}: flag target '{target}' must be a bool field")
+        if do.get("request_approval") is not None:
+            ra = do["request_approval"]
+            other = spec.workflows.get(ra.get("entity")) if isinstance(ra, dict) else None
+            if "cost" not in when or other is None:
+                problems.append(f"{label}: request_approval needs a cost condition and a workflow entity")
+            elif ra.get("state") not in other.states or not set(ra.get("unless") or ()) <= set(other.states):
+                problems.append(f"{label}: request_approval names a state {other.entity} does not have")
+            elif not {"subject_type", "subject_id", "subject_label", "amount", "title", "requester"} \
+                    <= set(spec.entities[other.entity]):
+                problems.append(f"{label}: {other.entity} lacks the fields an approval request needs")
         key = f"{entity}.{trigger}" if trigger else f"{entity}.<cost>"
         triggers.setdefault(key, set()).add(f"{entity}.{target}")
 
@@ -332,12 +445,30 @@ def _check_rules(spec: Spec, problems: list[str]) -> None:
         visit(start, [start])
 
 
+def _check_status_rule(spec: Spec, label: str, entity: str, when: dict, do: dict, problems: list[str]) -> None:
+    """when: {entity, status}  do: notify_role and/or subject_move (+ note_from)."""
+    wf = spec.workflows.get(entity)
+    if wf is None or when["status"] not in wf.states:
+        problems.append(f"{label}: status '{when['status']}' is not a state of {entity}")
+    if not do or set(do) - {"notify_role", "subject_move", "note_from"}:
+        problems.append(f"{label}: a status rule does notify_role and/or subject_move")
+    if "notify_role" in do and do["notify_role"] not in spec.roles:
+        problems.append(f"{label}: notify_role names unknown role '{do['notify_role']}'")
+    if "subject_move" in do:
+        if do["subject_move"] not in spec.moves:
+            problems.append(f"{label}: subject_move '{do['subject_move']}' is not a move")
+        if not {"subject_type", "subject_id"} <= set(spec.entities[entity]):
+            problems.append(f"{label}: {entity} needs subject_type and subject_id fields")
+    if "note_from" in do and do["note_from"] not in spec.entities[entity]:
+        problems.append(f"{label}: note_from names unknown field '{do['note_from']}'")
+
+
 FORM_KINDS = {"create", "list", "signoff", "report"}
 REPORTS = {"overdue", "cost_per_site"}
 
 
 def _check_forms(spec: Spec, problems: list[str]) -> None:
-    moves = {m.name: m for m in spec.workflow.moves} if spec.workflow else {}
+    moves = spec.moves
 
     def check_list(label: str, d: dict) -> None:
         entity = d.get("entity")
@@ -352,13 +483,15 @@ def _check_forms(spec: Spec, problems: list[str]) -> None:
         for name, value in (d.get("filter") or {}).items():
             if name not in known:
                 problems.append(f"{label}: filter names unknown field '{entity}.{name}'")
-            elif name == "status" and spec.workflow and spec.workflow.entity == entity:
+            elif name == "status" and entity in spec.workflows:
                 for s in str(value).split(","):
-                    if s not in spec.workflow.states:
+                    if s not in spec.workflows[entity].states:
                         problems.append(f"{label}: filter names unknown status '{s}'")
         for a in d.get("actions") or []:
             if a not in moves:
                 problems.append(f"{label}: action '{a}' is not a move")
+            elif moves[a].entity != entity:
+                problems.append(f"{label}: action '{a}' is a move of {moves[a].entity}, not {entity}")
         for c in d.get("children") or []:
             if c not in spec.entities or not any(
                     f.type == "ref" and f.to == entity for f in spec.entities[c].values()):

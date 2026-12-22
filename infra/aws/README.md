@@ -45,9 +45,9 @@ The Keycloak service restarts until step 3 has created its database; that is exp
 
 ```sh
 # 4. The pilot tenant: database, realm, storage, registry, and view-only user access for the app.
-#    Then its tables from the spec.
+#    Then its tables from the specs (Work orders and Approvals, together).
 infra/aws/bin/run_task.sh python -m scripts.create_tenant pilot-it "IT support pilot"
-infra/aws/bin/run_task.sh python -m scripts.apply_spec pilot-it templates/work_orders.yaml
+infra/aws/bin/run_task.sh python -m scripts.apply_spec pilot-it
 
 # 5. People: create the pilot's users in Keycloak (realm t-pilot-it) from an admin_cidrs address,
 #    at https://<auth_host>/admin, and give each one a role. The admin password is in Secrets Manager:

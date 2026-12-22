@@ -19,7 +19,7 @@ from psycopg.rows import dict_row
 from app import spec as spec_mod
 from app.config import settings
 from app.engine import Engine
-from app.main import SPEC_PATH
+from app.main import SPEC
 from app.tenancy import Tenant, platform_conn
 from app.keycloak import keycloak_lookup
 
@@ -85,7 +85,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--once", action="store_true")
     args = ap.parse_args()
-    engine = Engine(spec_mod.load(SPEC_PATH))
+    engine = Engine(SPEC)
     while True:
         one_pass(engine)
         if args.once:

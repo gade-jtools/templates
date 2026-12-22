@@ -29,6 +29,7 @@ def main() -> int:
     ap.add_argument("--sla", action="append", metavar="PRIORITY=DURATION",
                     help="due-by time for a priority, e.g. urgent=4h; repeat for each")
     ap.add_argument("--cost-limit", help="job cost that flags a work order, e.g. 1000 or 1000.50")
+    ap.add_argument("--approval-limit", help="spend an approver may approve alone; above it a manager decides too")
     ap.add_argument("--remind-before", help="remind the technician this long before due-by, e.g. 60m")
     ap.add_argument("--escalate-after", help="tell managers this long after due-by, e.g. 4h")
     ap.add_argument("--apply", action="store_true", help="write the changes (default: show them only)")
@@ -48,7 +49,8 @@ def main() -> int:
         current = ts.read(conn)
         try:
             changes = ts.plan(current, tz=args.tz, days=args.days, hours=args.hours, sla=sla,
-                              cost_limit=args.cost_limit, remind_before=args.remind_before,
+                              cost_limit=args.cost_limit, approval_limit=args.approval_limit,
+                              remind_before=args.remind_before,
                               escalate_after=args.escalate_after)
         except ts.SettingsError as e:
             print(f"Refused: {e}", file=sys.stderr)

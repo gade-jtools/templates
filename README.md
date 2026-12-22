@@ -1,6 +1,7 @@
-# Work orders pilot
+# Business app templates: Work orders and Approvals
 
-Phase 1 of the business app templates platform: the Work orders template, run as an internal pilot by IT support.
+Phase 1 of the business app templates platform is the Work orders template, run as an internal pilot by IT support.
+Phase 2 has started: the Approvals template runs in the same app and tenant databases.
 Design: the "Work orders pilot: engineering spec" doc and the "Business app templates" whiteboard.
 
 ## Status
@@ -14,6 +15,16 @@ Build steps 1 to 6 of 7 are done:
 5. The screens: seven screens declared under `forms` in the spec and drawn by `web/app.js`.
 6. CSV import (dry run first, all or nothing) and export (`app/csv_io.py`).
 
+Phase 2, started: `templates/approvals.yaml`, loaded together with Work orders (both must be applied together).
+
+- Spend requests go through at most two levels: an approver decides alone up to the tenant's
+  `approval_level1_limit`, above it sends the request on to a manager. Nobody decides their own request.
+- A work order whose parts and time go over `cost_limit` raises an approval request by itself.
+  The job cannot be completed while that request is pending; the technician sees why.
+  If it is rejected, the job goes on hold with the reason and dispatchers are told; resuming asks again.
+- The default `approval_level1_limit` (5,000.00) is a placeholder: set it with
+  `scripts.tenant_settings <tenant> --approval-limit <amount> --apply`.
+
 ## Run locally
 
 ```sh
@@ -23,7 +34,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 .venv/bin/python -m scripts.create_tenant pilot-it "IT support pilot"
 .venv/bin/python -m scripts.dev_user pilot-it tech1 technician   # password goes to .dev-credentials.json
 
-.venv/bin/python -m scripts.apply_spec pilot-it templates/work_orders.yaml --dry-run   # then without --dry-run
+.venv/bin/python -m scripts.apply_spec pilot-it --dry-run   # both specs; then without --dry-run
 
 .venv/bin/uvicorn app.main:app --port 8010 --reload   # screens at http://localhost:8010/?tenant=pilot-it
 .venv/bin/python -m scripts.run_scheduler  # fires due timers every minute; emails via Postmark when

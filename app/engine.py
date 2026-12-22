@@ -1,10 +1,19 @@
-"""Workflow engine: moves, rules and timers, all driven by the spec.
+"""Workflow engine: moves, rules and timers, all driven by the specs.
 
 Every change runs the same path: the event (a move, a field change, a timer),
 matching rules, checks, actions, then the audit entry and the next timers.
-Everything for one change happens in the caller's transaction.
+Everything for one change happens in the caller's transaction, including what
+it causes in another template (an approval request raised, a job put on hold).
 
-Due-by clock (pilot behaviour, named here rather than in the spec for now):
+Each record type with a workflow is handled on its own: work_order, approval_request.
+
+Move checks beyond role and state, declared on the move in the spec:
+- not_by: the person in that user field may not make it (no deciding your own request)
+- guard: only when a money field is at_most / over a tenant setting (approval levels)
+- unless_open: refused while a linked record of another workflow is in given states
+  (a job cannot be completed while its cost approval is pending)
+
+Due-by clock (records with a due_by field; pilot behaviour, named here rather than in the spec):
 - running in the active states; paused in on_hold (the working time left is kept);
   stopped in completed, closed and rejected
 - timers: remind the technician before due-by, tell dispatchers at due-by,
@@ -20,7 +29,7 @@ from dataclasses import dataclass, field
 from psycopg import sql
 from psycopg.types.json import Jsonb
 
-from .spec import Spec
+from .spec import Move, Spec
 from .worktime import Calendar
 
 PAUSED_STATES = {"on_hold"}
@@ -46,15 +55,31 @@ def now() -> dt.datetime:
     return dt.datetime.now(dt.timezone.utc)
 
 
+def money(minor: int) -> str:
+    return f"{minor / 100:,.2f}"
+
+
 class Engine:
     def __init__(self, spec: Spec):
         self.spec = spec
-        self.wf = spec.workflow
-        self.wf_entity = self.wf.entity if self.wf else None
-        self.children = {
-            e: name for e, fields in spec.entities.items()
-            for name, f in fields.items() if f.type == "ref" and f.to == self.wf_entity
-        }
+        # child entity -> (its ref field, the workflow entity it belongs to), e.g. part_used -> work_order
+        self.children: dict[str, tuple[str, str]] = {}
+        for e, fields in spec.entities.items():
+            if e in spec.workflows:
+                continue
+            for name, f in fields.items():
+                if f.type == "ref" and f.to in spec.workflows:
+                    self.children[e] = (name, f.to)
+                    break
+
+    def timed(self, entity: str) -> bool:
+        return entity in self.spec.workflows and "due_by" in self.spec.entities[entity]
+
+    def _rules(self, entity: str, kind: str):
+        for rule in self.spec.rules:
+            when = rule.get("when") or {}
+            if when.get("entity") == entity and kind in when:
+                yield rule, when, rule.get("do") or {}
 
     # -- tenant settings ------------------------------------------------
 
@@ -89,6 +114,10 @@ class Engine:
             return str(v)
         return v
 
+    @staticmethod
+    def _label(row: dict) -> str:
+        return f"{row.get('number') or ''} \u201c{row.get('title') or ''}\u201d".strip()
+
     # -- rules ------------------------------------------------------------
 
     def after_change(self, conn, entity: str, rid, changed: set[str], created: bool = False,
@@ -101,19 +130,19 @@ class Engine:
 
         # A change to a child (a part, a time entry) is a cost change on its parent.
         if entity in self.children:
+            ref, parent_entity = self.children[entity]
             child = self._row(conn, entity, rid)
-            parent = child[self.children[entity]] if child else None
-            if parent is not None:
-                self._cost_rules(conn, parent, cfg, effects, depth)
+            if child and child[ref] is not None:
+                self._cost_rules(conn, parent_entity, child[ref], cfg, effects, depth)
             return effects
 
-        for rule in self.spec.rules:
-            when, do = rule.get("when") or {}, rule.get("do") or {}
-            if (when.get("entity") or self.wf_entity) != entity:
-                continue
-            trigger = when.get("field")
+        if created and entity in self.spec.workflows:
+            self._status_rules(conn, entity, rid, self.spec.workflows[entity].initial, effects, depth)
+
+        for rule, when, do in self._rules(entity, "field"):
+            trigger = when["field"]
             # On create every field counts as set; on update only the fields that changed.
-            if trigger is None or (not created and trigger not in changed):
+            if not created and trigger not in changed:
                 continue
             row = self._row(conn, entity, rid)
             target, expr = do.get("set"), str(do.get("to", ""))
@@ -129,61 +158,176 @@ class Engine:
                                 before={target: self._j(row[target])},
                                 after={target: self._j(value), "rule": rule.get("name")})
                     effects.rules.append(rule.get("name", "rule"))
-                    if entity == self.wf_entity and target == "due_by":
-                        self.schedule(conn, rid, cfg, effects)
+                    if self.timed(entity) and target == "due_by":
+                        self.schedule(conn, entity, rid, cfg, effects)
                     self.after_change(conn, entity, rid, {target}, effects=effects, depth=depth + 1)
         return effects
 
-    def cost(self, conn, wo_id) -> int:
+    def cost(self, conn, entity: str, rid) -> int:
         """Parts (quantity x unit cost) plus time (hours x hourly rate), in minor units."""
-        parts = conn.execute(
-            "SELECT coalesce(sum(quantity * unit_cost), 0) AS c FROM part_used WHERE work_order = %s",
-            (wo_id,)).fetchone()["c"] if "part_used" in self.children else 0
-        time = conn.execute(
-            "SELECT coalesce(sum(extract(epoch FROM (\"end\" - start)) / 3600 * rate), 0) AS c "
-            "FROM time_entry WHERE work_order = %s", (wo_id,)).fetchone()["c"] if "time_entry" in self.children else 0
-        return int(round(parts + time))
-
-    def _cost_rules(self, conn, wo_id, cfg: dict, effects: Effects, depth: int) -> None:
-        for rule in self.spec.rules:
-            when, do = rule.get("when") or {}, rule.get("do") or {}
-            if "cost" not in when or not do.get("flag"):
+        total = 0
+        for child, (ref, parent) in self.children.items():
+            if parent != entity:
                 continue
+            q = None
+            if child == "part_used":
+                q = "SELECT coalesce(sum(quantity * unit_cost), 0) AS c FROM part_used WHERE {} = %s"
+            elif child == "time_entry":
+                q = ("SELECT coalesce(sum(extract(epoch FROM (\"end\" - start)) / 3600 * rate), 0) AS c "
+                     "FROM time_entry WHERE {} = %s")
+            if q:
+                total += conn.execute(sql.SQL(q).format(sql.Identifier(ref)), (rid,)).fetchone()["c"]
+        return int(round(total))
+
+    def _cost_rules(self, conn, entity: str, rid, cfg: dict, effects: Effects, depth: int) -> None:
+        for rule, when, do in self._rules(entity, "cost"):
             limit = int(cfg.get(when["cost"].get("over", "cost_limit"), 0))
-            total = self.cost(conn, wo_id)
-            flag = total > limit
-            row = self._row(conn, self.wf_entity, wo_id)
-            if row[do["flag"]] != flag:
-                self._system_set(conn, self.wf_entity, wo_id, {do["flag"]: flag})
-                self._audit(conn, "system", "rule.applied", self.wf_entity, wo_id,
+            total = self.cost(conn, entity, rid)
+            over = total > limit
+            row = self._row(conn, entity, rid)
+            if do.get("flag") and row[do["flag"]] != over:
+                self._system_set(conn, entity, rid, {do["flag"]: over})
+                self._audit(conn, "system", "rule.applied", entity, rid,
                             before={do["flag"]: row[do["flag"]]},
-                            after={do["flag"]: flag, "cost": total, "limit": limit, "rule": rule.get("name")})
+                            after={do["flag"]: over, "cost": total, "limit": limit, "rule": rule.get("name")})
                 effects.rules.append(rule.get("name", "rule"))
+            if over and do.get("request_approval"):
+                self._request_approval(conn, entity, row, total, limit, rule, effects, depth)
+
+    def _request_approval(self, conn, entity: str, row: dict, total: int, limit: int, rule: dict,
+                          effects: Effects, depth: int) -> None:
+        """Raise an approval request for a record over its limit, unless one is live or approved."""
+        ra = rule["do"]["request_approval"]
+        if row["status"] in PAUSED_STATES | STOPPED_STATES:
+            return
+        target = ra["entity"]
+        if conn.execute(sql.SQL("SELECT 1 FROM {} WHERE subject_type = %s AND subject_id = %s "
+                                "AND status = ANY(%s) LIMIT 1").format(sql.Identifier(target)),
+                        (entity, str(row["id"]), list(ra.get("unless") or ()))).fetchone():
+            return
+        # Who is asking: the technician doing the work, else whoever raised the job.
+        requester = row.get("created_by")
+        if row.get("technician"):
+            tech = conn.execute('SELECT "user" FROM technician WHERE id = %s', (row["technician"],)).fetchone()
+            if tech and tech["user"]:
+                requester = tech["user"]
+        values = {
+            "title": f"Cost over limit: {self._label(row)}",
+            "kind": "work_order_cost" if entity == "work_order" else "other",
+            "amount": total,
+            "details": f"Parts and time on {row.get('number') or entity} come to {money(total)}, "
+                       f"over the limit of {money(limit)}. The job cannot be completed until this is approved.",
+            "requester": requester,
+            "subject_type": entity, "subject_id": str(row["id"]), "subject_label": row.get("number"),
+            "status": ra.get("state") or self.spec.workflows[target].initial,
+        }
+        values = {k: v for k, v in values.items() if k == "status" or k in self.spec.entities[target]}
+        names = ["created_by", "updated_by", *values]
+        new = conn.execute(
+            sql.SQL("INSERT INTO {} ({}) VALUES ({}) RETURNING *").format(
+                sql.Identifier(target), sql.SQL(", ").join(map(sql.Identifier, names)),
+                sql.SQL(", ").join(sql.Placeholder() * len(names))),
+            ("system", "system", *values.values())).fetchone()
+        self._audit(conn, "system", f"{target}.created", target, new["id"],
+                    after={**{k: self._j(v) for k, v in values.items()}, "number": new.get("number"),
+                           "rule": rule.get("name")})
+        self._audit(conn, "system", "approval.requested", entity, row["id"],
+                    after={"request": new.get("number"), "amount": total, "limit": limit})
+        effects.rules.append(f"{rule.get('name', 'rule')}: {new.get('number') or target}")
+        self._status_rules(conn, target, new["id"], values["status"], effects, depth + 1)
+
+    def _status_rules(self, conn, entity: str, rid, status: str, effects: Effects, depth: int) -> None:
+        """Rules that fire when a record reaches a state: tell a role, move the linked record."""
+        if depth > MAX_RULE_DEPTH:
+            raise RuntimeError("rules ran too deep")
+        for rule, when, do in self._rules(entity, "status"):
+            if when["status"] != status:
+                continue
+            row = self._row(conn, entity, rid)
+            name = rule.get("name", "rule")
+            if do.get("notify_role"):
+                extra = f" for {row['subject_label']}" if row.get("subject_label") else ""
+                self.notify(conn, entity, f"{self._label(row)}{extra} is {status.replace('_', ' ')}",
+                            role=do["notify_role"], rid=rid)
+            if do.get("subject_move") and row.get("subject_type") and row.get("subject_id"):
+                self._subject_move(conn, row, do, name, effects, depth)
+            effects.rules.append(name)
+
+    def _subject_move(self, conn, row: dict, do: dict, name: str, effects: Effects, depth: int) -> None:
+        m = self.spec.moves.get(do["subject_move"])
+        subject_entity = row["subject_type"]
+        if m is None or m.entity != subject_entity:
+            return
+        try:
+            sid = uuid.UUID(row["subject_id"])
+        except ValueError:
+            return
+        subject = conn.execute(sql.SQL("SELECT * FROM {} WHERE id = %s FOR UPDATE").format(
+            sql.Identifier(subject_entity)), (sid,)).fetchone()
+        if subject is None or subject["status"] != m.src:
+            self._audit(conn, "system", "rule.skipped", subject_entity, sid,
+                        after={"rule": name, "move": m.name, "why": f"it is {subject['status'] if subject else 'gone'}"})
+            return
+        values = {}
+        fields = self.spec.entities[subject_entity]
+        note = row.get(do.get("note_from")) if do.get("note_from") else None
+        text_needs = [n for n in m.needs if n in fields and fields[n].type in ("text", "long_text")]
+        if text_needs:
+            values[text_needs[0]] = f"{self._label(row)} was rejected" + (f": {note}" if note else "")
+        self._apply_move(conn, "system", m, subject, values, effects, depth + 1)
 
     # -- moves ------------------------------------------------------------
 
-    def move(self, conn, actor: str, roles: frozenset[str], granted: set[str],
+    def check_move(self, m: Move, row: dict, actor: str, cfg: dict, conn=None) -> tuple[int, str] | None:
+        """Why this move may not be made on this record now, beyond role and state; None if it may."""
+        if m.not_by and row.get(m.not_by) is not None and str(row[m.not_by]) == actor:
+            return 403, f"you may not {m.label.lower() if m.label else m.name} your own request"
+        if m.guard:
+            value = row.get(m.guard["field"]) or 0
+            key = m.guard.get("at_most") or m.guard.get("over")
+            limit = int(cfg.get(key, 0))
+            if "at_most" in m.guard and value > limit:
+                return 409, f"over {money(limit)}: a manager must approve it too; send it on instead"
+            if "over" in m.guard and value <= limit:
+                return 409, f"within {money(limit)}: approve it here"
+        if m.unless_open and conn is not None:
+            u = m.unless_open
+            pending = conn.execute(sql.SQL("SELECT number, status FROM {} WHERE subject_type = %s AND subject_id = %s "
+                                           "AND status = ANY(%s) LIMIT 1").format(sql.Identifier(u["entity"])),
+                                   (m.entity, str(row["id"]), list(u.get("states") or ()))).fetchone()
+            if pending:
+                return 409, f"waiting for approval {pending.get('number') or ''} ({pending['status'].replace('_', ' ')})"
+        return None
+
+    def move(self, conn, actor: str, roles: frozenset[str], granted: set[str], entity: str,
              rid: uuid.UUID, move_name: str, values: dict, version: int) -> tuple[dict, Effects]:
         """Make one move. `values` are the move's own fields, already checked by the API."""
-        wf = self.wf
-        m = next((m for m in wf.moves if m.name == move_name), None)
-        if m is None:
-            raise MoveRefused(404, f"no move '{move_name}'")
+        m = self.spec.moves.get(move_name)
+        if m is None or m.entity != entity:
+            raise MoveRefused(404, f"no move '{move_name}' for {entity}")
         row = conn.execute(sql.SQL("SELECT * FROM {} WHERE id = %s FOR UPDATE").format(
-            sql.Identifier(wf.entity)), (rid,)).fetchone()
+            sql.Identifier(entity)), (rid,)).fetchone()
         if row is None:
             raise MoveRefused(404, "not found")
         if row["version"] != version:
             raise MoveRefused(409, "the record changed since you read it; read it again")
         if row["status"] != m.src:
-            raise MoveRefused(409, f"cannot {m.name} a {wf.entity} that is {row['status']}")
+            raise MoveRefused(409, f"cannot {m.name} a {entity} that is {row['status']}")
         if not ((m.who in roles or m.who == "system") and m.name in granted):
             raise MoveRefused(403, f"you may not {m.name}")
-        fields = self.spec.entities[wf.entity]
+        fields = self.spec.entities[entity]
         extra = set(values) - {n for n in m.needs if n in fields}
         if extra:
             raise MoveRefused(422, f"{m.name} does not take: {', '.join(sorted(extra))}")
+        blocked = self.check_move(m, row, actor, self.config(conn), conn)
+        if blocked:
+            raise MoveRefused(*blocked)
+        effects = Effects()
+        return self._apply_move(conn, actor, m, row, values, effects, 0), effects
 
+    def _apply_move(self, conn, actor: str, m: Move, row: dict, values: dict, effects: Effects, depth: int) -> dict:
+        entity, rid = m.entity, row["id"]
+        fields = self.spec.entities[entity]
         merged = {**row, **values}
         missing = []
         for need in m.needs:
@@ -191,10 +335,11 @@ class Engine:
                 if merged.get(need) in (None, ""):
                     missing.append(need)
             else:
-                child = next((e for e in self.children if need in (e + "s", e[:-1] + "ies" if e.endswith("y") else "")), None)
+                child = next((e for e, (_, p) in self.children.items() if p == entity
+                              and need in (e + "s", e[:-1] + "ies" if e.endswith("y") else "")), None)
                 if child and not conn.execute(
                         sql.SQL("SELECT 1 FROM {} WHERE {} = %s LIMIT 1").format(
-                            sql.Identifier(child), sql.Identifier(self.children[child])), (rid,)).fetchone():
+                            sql.Identifier(child), sql.Identifier(self.children[child][0])), (rid,)).fetchone():
                     missing.append(need)
         if missing:
             raise MoveRefused(422, f"{m.name} needs: {', '.join(missing)}", missing)
@@ -202,55 +347,58 @@ class Engine:
         sets = {"status": m.dst, **values}
         assign = sql.SQL(", ").join(sql.SQL("{} = %s").format(sql.Identifier(k)) for k in sets)
         conn.execute(sql.SQL("UPDATE {} SET {}, updated_at = now(), updated_by = %s, version = version + 1 "
-                             "WHERE id = %s").format(sql.Identifier(wf.entity), assign),
+                             "WHERE id = %s").format(sql.Identifier(entity), assign),
                      (*sets.values(), actor, rid))
-        self._audit(conn, actor, f"{wf.entity}.moved", wf.entity, rid,
+        self._audit(conn, actor, f"{entity}.moved", entity, rid,
                     before={"status": m.src, **{k: self._j(row[k]) for k in values}},
                     after={"status": m.dst, "move": m.name, **{k: self._j(v) for k, v in values.items()}})
 
-        effects = Effects()
         cfg = self.config(conn)
-        self._clock(conn, rid, m.src, m.dst, cfg, effects)
+        if self.timed(entity):
+            self._clock(conn, entity, rid, m.src, m.dst, cfg, effects)
         if values:
-            self.after_change(conn, wf.entity, rid, set(values), effects=effects)
-        return self._row(conn, wf.entity, rid), effects
+            self.after_change(conn, entity, rid, set(values), effects=effects, depth=depth)
+        self._status_rules(conn, entity, rid, m.dst, effects, depth)
+        # Back at work (resumed after a rejected cost approval, say): over the limit asks again.
+        self._cost_rules(conn, entity, rid, cfg, effects, depth)
+        return self._row(conn, entity, rid)
 
     # -- due-by clock and timers -----------------------------------------
 
-    def _clock(self, conn, rid, src: str, dst: str, cfg: dict, effects: Effects) -> None:
+    def _clock(self, conn, entity: str, rid, src: str, dst: str, cfg: dict, effects: Effects) -> None:
         cal = self.calendar(cfg)
         if dst in PAUSED_STATES:
-            row = self._row(conn, self.wf_entity, rid)
+            row = self._row(conn, entity, rid)
             left = cal.between(now(), row["due_by"]) if row["due_by"] else 0
             conn.execute(
                 "INSERT INTO sla_pauses (entity, entity_id, remaining_minutes) VALUES (%s, %s, %s) "
                 "ON CONFLICT (entity, entity_id) DO UPDATE SET remaining_minutes = EXCLUDED.remaining_minutes, "
-                "paused_at = now()", (self.wf_entity, rid, left))
-            self.cancel_timers(conn, rid, effects, "paused")
+                "paused_at = now()", (entity, rid, left))
+            self.cancel_timers(conn, entity, rid, effects, "paused")
         elif src in PAUSED_STATES:
             p = conn.execute("DELETE FROM sla_pauses WHERE entity = %s AND entity_id = %s RETURNING remaining_minutes",
-                             (self.wf_entity, rid)).fetchone()
+                             (entity, rid)).fetchone()
             if p is not None:
-                row = self._row(conn, self.wf_entity, rid)
+                row = self._row(conn, entity, rid)
                 due = cal.add(now(), p["remaining_minutes"])
-                self._system_set(conn, self.wf_entity, rid, {"due_by": due})
-                self._audit(conn, "system", "clock.resumed", self.wf_entity, rid,
+                self._system_set(conn, entity, rid, {"due_by": due})
+                self._audit(conn, "system", "clock.resumed", entity, rid,
                             before={"due_by": self._j(row["due_by"])},
                             after={"due_by": self._j(due), "working_minutes_left": p["remaining_minutes"]})
-            self.schedule(conn, rid, cfg, effects)
+            self.schedule(conn, entity, rid, cfg, effects)
         elif dst in STOPPED_STATES:
-            self.cancel_timers(conn, rid, effects, "stopped")
+            self.cancel_timers(conn, entity, rid, effects, "stopped")
 
-    def cancel_timers(self, conn, rid, effects: Effects, why: str) -> None:
+    def cancel_timers(self, conn, entity: str, rid, effects: Effects, why: str) -> None:
         n = conn.execute("UPDATE timers SET cancelled = true WHERE entity = %s AND entity_id = %s "
-                         "AND done_at IS NULL AND NOT cancelled", (self.wf_entity, rid)).rowcount
+                         "AND done_at IS NULL AND NOT cancelled", (entity, rid)).rowcount
         if n:
             effects.timers.append(f"cancelled {n} ({why})")
 
-    def schedule(self, conn, rid, cfg: dict, effects: Effects) -> None:
-        """Replace a job's pending timers with ones for its current due-by."""
-        row = self._row(conn, self.wf_entity, rid)
-        self.cancel_timers(conn, rid, Effects(), "rescheduled")
+    def schedule(self, conn, entity: str, rid, cfg: dict, effects: Effects) -> None:
+        """Replace a record's pending timers with ones for its current due-by."""
+        row = self._row(conn, entity, rid)
+        self.cancel_timers(conn, entity, rid, Effects(), "rescheduled")
         if row["due_by"] is None or row["status"] in PAUSED_STATES | STOPPED_STATES:
             return
         cal = self.calendar(cfg)
@@ -262,7 +410,7 @@ class Engine:
         ]
         for kind, at in plan:
             conn.execute("INSERT INTO timers (entity, entity_id, kind, due_at) VALUES (%s, %s, %s, %s)",
-                         (self.wf_entity, rid, kind, at))
+                         (entity, rid, kind, at))
         effects.timers.append(f"scheduled {len(plan)}")
 
     def run_due_timers(self, conn, at: dt.datetime | None = None) -> list[str]:
@@ -273,29 +421,30 @@ class Engine:
             "SELECT * FROM timers WHERE due_at <= %s AND done_at IS NULL AND NOT cancelled "
             "ORDER BY due_at FOR UPDATE SKIP LOCKED", (at,)).fetchall()
         for t in timers:
-            row = self._row(conn, t["entity"], t["entity_id"])
-            done = True
+            entity = t["entity"]
+            row = self._row(conn, entity, t["entity_id"]) if entity in self.spec.entities else None
             if row is not None and row["status"] not in PAUSED_STATES | STOPPED_STATES:
-                label = f"{row['number']} \u201c{row['title']}\u201d"
-                due = row["due_by"].isoformat(timespec="minutes") if row["due_by"] else "?"
+                label = self._label(row)
+                due = row["due_by"].isoformat(timespec="minutes") if row.get("due_by") else "?"
                 if t["kind"] == "remind_technician":
                     tech = conn.execute("SELECT \"user\" FROM technician WHERE id = %s",
-                                        (row["technician"],)).fetchone() if row["technician"] else None
+                                        (row["technician"],)).fetchone() if row.get("technician") else None
                     if tech:
-                        self.notify(conn, f"{label} is due by {due}", user=tech["user"], rid=row["id"])
+                        self.notify(conn, entity, f"{label} is due by {due}", user=tech["user"], rid=row["id"])
                 elif t["kind"] == "overdue_dispatcher":
-                    self.notify(conn, f"{label} is past its due-by ({due})", role="dispatcher", rid=row["id"])
+                    self.notify(conn, entity, f"{label} is past its due-by ({due})", role="dispatcher", rid=row["id"])
                 elif t["kind"] == "escalate_manager":
-                    self.notify(conn, f"{label} is still open past its due-by ({due})", role="manager", rid=row["id"])
-                self._audit(conn, "system", "timer.fired", t["entity"], t["entity_id"], after={"kind": t["kind"]})
+                    self.notify(conn, entity, f"{label} is still open past its due-by ({due})", role="manager",
+                                rid=row["id"])
+                self._audit(conn, "system", "timer.fired", entity, t["entity_id"], after={"kind": t["kind"]})
                 fired.append(f"{t['kind']} {row['number']}")
-            if done:
-                conn.execute("UPDATE timers SET done_at = now() WHERE id = %s", (t["id"],))
+            conn.execute("UPDATE timers SET done_at = now() WHERE id = %s", (t["id"],))
         return fired
 
-    def notify(self, conn, message: str, user: str | None = None, role: str | None = None, rid=None) -> None:
+    def notify(self, conn, entity: str, message: str, user: str | None = None, role: str | None = None,
+               rid=None) -> None:
         """An in-app notification plus an email waiting in the outbox, in the same transaction."""
         n = conn.execute(
             "INSERT INTO notifications (to_user, to_role, entity, entity_id, message) "
-            "VALUES (%s, %s, %s, %s, %s) RETURNING id", (user, role, self.wf_entity, rid, message)).fetchone()
+            "VALUES (%s, %s, %s, %s, %s) RETURNING id", (user, role, entity, rid, message)).fetchone()
         conn.execute("INSERT INTO email_outbox (notification_id) VALUES (%s)", (n["id"],))

@@ -4,6 +4,7 @@ import io
 import yaml
 from fastapi.testclient import TestClient
 
+from tests.specs import APPROVALS_PATH, WORK_ORDERS_PATH, both  # noqa: F401
 from app import spec
 from app.main import app
 
@@ -17,11 +18,11 @@ PNG = (b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08
 
 def test_each_role_gets_only_its_own_screens(as_, world):
     expect = {
-        "requester1": {"request_form", "my_requests"},
-        "approver1": {"approvals"},
+        "requester1": {"request_form", "my_requests", "request_spend", "my_spend_requests"},
+        "approver1": {"approvals", "approval_queue"},
         "dispatcher1": {"schedule_board"},
         "technician1": {"my_jobs", "signoff"},
-        "manager1": {"reports"},
+        "manager1": {"reports", "level2_queue"},
     }
     for user, screens in expect.items():
         s = client.get("/api/_spec", headers=as_(user)).json()
@@ -31,9 +32,9 @@ def test_each_role_gets_only_its_own_screens(as_, world):
     assert "part_used" in tech["entities"] and tech["entities"]["part_used"]["can_create"]
 
 
-def test_all_seven_screens_are_in_the_spec():
-    s = spec.load("templates/work_orders.yaml")
-    assert len(s.forms) == 7
+def test_every_screen_is_in_the_specs():
+    s = spec.load_all([WORK_ORDERS_PATH, APPROVALS_PATH])
+    assert len(s.forms) == 11            # 7 for work orders, 4 for approvals
 
 
 def test_screen_checks_refuse_broken_screens():

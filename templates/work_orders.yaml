@@ -67,7 +67,8 @@ workflow:
     - { name: start, from: scheduled, to: in_progress, who: technician }
     - { name: hold, from: in_progress, to: on_hold, who: technician, needs: [reason] }
     - { name: resume, from: on_hold, to: in_progress, who: technician }
-    - { name: complete, from: in_progress, to: completed, who: technician, needs: [time_entries, customer_signoff] }
+    - { name: complete, from: in_progress, to: completed, who: technician, needs: [time_entries, customer_signoff],
+        unless_open: { entity: approval_request, states: [submitted, level_2, returned] } }   # waits for cost approval
     - { name: close, from: completed, to: closed, who: manager }   # once Invoicing exists: system, when the invoice is sent
 
 rules:
@@ -76,7 +77,14 @@ rules:
     do: { set: due_by, to: "now + sla_hours(priority)" }
   - name: flag_over_cost_limit
     when: { entity: work_order, cost: { over: cost_limit } }
-    do: { flag: cost_limit_exceeded }   # phase 2: start approvals.request
+    # Over the limit while work is under way: ask Approvals, unless a request is already
+    # live or approved. A rejected request puts the job on hold (below); resuming asks again.
+    do: { flag: cost_limit_exceeded,
+          request_approval: { entity: approval_request, state: submitted,
+                              unless: [submitted, level_2, returned, approved] } }
+  - name: hold_when_cost_rejected
+    when: { entity: approval_request, status: rejected }
+    do: { subject_move: hold, note_from: decision_note, notify_role: dispatcher }
 
 roles:
   requester: { create: [work_order, attachment], read: [own_requests, site, asset] }

@@ -1,7 +1,9 @@
 """Shared setup for tests that need the local stack.
 
 The API tests use their own tenant, api-test, with one user per role, so they
-never touch the pilot's data. It is created on first use and reused after.
+never touch the pilot's data. It is created on first use and reused after; each
+test run starts by emptying its records, so it holds only the latest run's data.
+The audit log is kept: it is append-only by design.
 """
 import json
 import subprocess
@@ -30,13 +32,29 @@ def _stack_up() -> bool:
         return False
 
 
+def _empty_records(slug: str) -> None:
+    """Remove every record the spec owns, plus timers and notifications. Test tenant only."""
+    assert slug == API_TENANT, "only the test tenant is ever emptied"
+    import psycopg
+    from psycopg import sql
+
+    from app.main import SPEC
+    from app.tenancy import tenant_by_slug
+
+    t = tenant_by_slug(slug)
+    tables = [*SPEC.entities, "timers", "notifications", "email_outbox", "sla_pauses"]
+    with psycopg.connect(settings.dsn(t.db_name)) as conn:
+        conn.execute(sql.SQL("TRUNCATE {} CASCADE").format(sql.SQL(", ").join(map(sql.Identifier, tables))))
+
+
 @pytest.fixture(scope="session")
 def api_tenant() -> dict[str, dict]:
     """Ensures tenant api-test, the spec's tables and one user per role; returns their credentials."""
     if not _stack_up():
         pytest.skip("local stack not running (docker compose up -d)")
     _run("scripts.create_tenant", API_TENANT, "API test tenant")
-    _run("scripts.apply_spec", API_TENANT, "templates/work_orders.yaml")
+    _run("scripts.apply_spec", API_TENANT)
+    _empty_records(API_TENANT)
     have = json.loads(CREDS.read_text()).get(API_TENANT, {}) if CREDS.exists() else {}
     for username, role in API_USERS.items():
         if username not in have:

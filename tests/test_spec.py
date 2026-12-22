@@ -1,9 +1,10 @@
-"""Spec checks: the real Work orders spec passes; each kind of broken spec is refused."""
+"""Spec checks: the real specs pass together; each kind of broken spec is refused."""
 from pathlib import Path
 
 import pytest
 import yaml
 
+from tests.specs import APPROVALS_PATH, WORK_ORDERS_PATH, both  # noqa: F401
 from app import spec
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -16,16 +17,19 @@ def base() -> dict:
 
 def refused(raw: dict) -> list[str]:
     with pytest.raises(spec.SpecError) as e:
-        spec.parse(yaml.safe_dump(raw))
+        both(yaml.safe_dump(raw))
     return e.value.problems
 
 
 def test_work_orders_spec_passes():
-    s = spec.load(WORK_ORDERS)
-    assert s.template == "work_orders"
-    assert set(s.entities) == {"site", "asset", "technician", "work_order", "part_used", "time_entry", "attachment"}
-    assert s.workflow.initial == "requested"
-    assert len(s.workflow.moves) == 8
+    s = spec.load_all([WORK_ORDERS_PATH, APPROVALS_PATH])
+    assert s.template == "work_orders+approvals"
+    assert set(s.entities) == {"site", "asset", "technician", "work_order", "part_used", "time_entry", "attachment",
+                               "approval_request"}
+    assert s.workflows["work_order"].initial == "requested"
+    assert len(s.workflows["work_order"].moves) == 8
+    assert s.workflows["approval_request"].initial == "submitted"
+    assert len(s.workflows["approval_request"].moves) == 7
 
 
 def test_unknown_field_type():
@@ -105,7 +109,7 @@ def test_rule_that_triggers_itself():
 
 def test_bad_yaml():
     with pytest.raises(spec.SpecError):
-        spec.parse("entities: [unclosed")
+        both("entities: [unclosed")
 
 
 def test_rule_with_an_expression_the_engine_does_not_know():

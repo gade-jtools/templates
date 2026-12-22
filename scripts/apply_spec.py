@@ -1,7 +1,11 @@
-"""Check a template spec and create or update its tables in one tenant's database.
+"""Check the template specs and create or update their tables in one tenant's database.
 
-    python -m scripts.apply_spec pilot-it templates/work_orders.yaml --dry-run
-    python -m scripts.apply_spec pilot-it templates/work_orders.yaml
+    python -m scripts.apply_spec pilot-it --dry-run     # the app's specs (work orders and approvals)
+    python -m scripts.apply_spec pilot-it
+    python -m scripts.apply_spec pilot-it templates/work_orders.yaml templates/approvals.yaml
+
+Every template the app loads must be applied together: a table not in the specs
+is refused, since dropping it would lose its data.
 """
 import argparse
 import sys
@@ -17,7 +21,7 @@ from app.tenancy import tenant_by_slug
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("tenant")
-    ap.add_argument("spec_path")
+    ap.add_argument("spec_paths", nargs="*", help="default: the specs the app loads")
     ap.add_argument("--dry-run", action="store_true", help="show the plan, change nothing")
     args = ap.parse_args()
 
@@ -25,7 +29,8 @@ def main() -> int:
     if t is None:
         ap.error(f"no tenant {args.tenant}")
     try:
-        s = spec.load(args.spec_path)
+        from app.main import SPEC_PATHS
+        s = spec.load_all(args.spec_paths or SPEC_PATHS)
     except spec.SpecError as e:
         print(e, file=sys.stderr)
         return 1

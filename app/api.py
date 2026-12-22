@@ -42,7 +42,6 @@ def build_router(spec: Spec) -> APIRouter:
     router = APIRouter(prefix="/api")
     perms = Permissions(spec)
     engine = Engine(spec)
-    wf = spec.workflow
 
     # -- helpers ----------------------------------------------------------
 
@@ -70,7 +69,7 @@ def build_router(spec: Spec) -> APIRouter:
         return HTTPException(403, why)
 
     def columns(entity: str) -> list[str]:
-        cols = list(SYSTEM) + (["status"] if wf and entity == wf.entity else []) + list(spec.entities[entity])
+        cols = list(SYSTEM) + (["status"] if entity in spec.workflows else []) + list(spec.entities[entity])
         return cols
 
     def select_sql(entity: str, flt: ReadFilter, extra: sql.Composable | None = None) -> sql.Composed:
@@ -168,12 +167,26 @@ def build_router(spec: Spec) -> APIRouter:
             return None
         return conn.execute(select_sql(entity, flt, sql.SQL("t.id = %s")), (*flt.params, rid)).fetchone()
 
-    def allowed_moves(caller: Caller, entity: str, row: dict) -> list[str]:
-        if not wf or entity != wf.entity:
-            return []
+    def move_options(conn, caller: Caller, entity: str, row: dict, cfg: dict | None = None) -> dict:
+        """Moves this caller may make now, and those their role allows but the record does not yet, with why."""
+        wf = spec.workflow_of(entity)
+        out = {"allowed_moves": [], "blocked_moves": {}}
+        if wf is None or row is None:
+            return out
         mine = perms.moves(caller)
-        return [m.name for m in wf.moves
-                if m.src == row["status"] and m.name in mine and (m.who in caller.roles or m.who == "system")]
+        cfg = cfg if cfg is not None else Engine.config(conn)
+        for m in wf.moves:
+            if m.src != row["status"] or m.name not in mine or not (m.who in caller.roles or m.who == "system"):
+                continue
+            why = engine.check_move(m, row, caller.user_id, cfg, conn)
+            if why is None:
+                out["allowed_moves"].append(m.name)
+            elif why[0] == 409 and m.unless_open:
+                out["blocked_moves"][m.name] = why[1]      # worth showing: it clears by itself
+        return out
+
+    def allowed_moves(conn, caller: Caller, entity: str, row: dict) -> list[str]:
+        return move_options(conn, caller, entity, row)["allowed_moves"]
 
     def parse_id(rid: str) -> uuid.UUID:
         try:
@@ -196,9 +209,9 @@ def build_router(spec: Spec) -> APIRouter:
         for key, value in request.query_params.items():
             if key in reserved:
                 continue
-            if key == "status" and wf and entity == wf.entity:
+            if key == "status" and entity in spec.workflows:
                 wanted = [s for s in value.split(",") if s]
-                unknown = [s for s in wanted if s not in wf.states]
+                unknown = [s for s in wanted if s not in spec.workflows[entity].states]
                 if unknown or not wanted:
                     raise HTTPException(422, f"unknown status '{', '.join(unknown) or value}'")
                 extra.append(sql.SQL("t.status = ANY(%s)"))
@@ -223,24 +236,29 @@ def build_router(spec: Spec) -> APIRouter:
         q = q + sql.SQL(" ORDER BY t.created_at DESC, t.id DESC LIMIT %s")
         with connect(caller) as conn:
             rows = conn.execute(q, (*params, limit + 1)).fetchall()
-        more = len(rows) > limit
-        rows = rows[:limit]
+            more = len(rows) > limit
+            rows = rows[:limit]
+            items = [to_json(r) for r in rows]
+            if entity in spec.workflows:
+                cfg = Engine.config(conn)
+                for item, r in zip(items, rows):
+                    item.update(move_options(conn, caller, entity, r, cfg))
         nxt = None
         if more:
             last = rows[-1]
             nxt = base64.urlsafe_b64encode(f"{last['created_at'].isoformat()}|{last['id']}".encode()).decode()
-        return {"items": [to_json(r) for r in rows], "next_cursor": nxt}
+        return {"items": items, "next_cursor": nxt}
 
     @router.get("/{entity}/{rid}")
     def read_record(entity: str, rid: str, caller: Caller = CallerDep) -> dict:
         entity_fields(entity)
         with connect(caller) as conn:
             row = get_one(conn, caller, entity, parse_id(rid))
-        if row is None:
-            raise HTTPException(404, "not found")
-        out = to_json(row)
-        if wf and entity == wf.entity:
-            out["allowed_moves"] = allowed_moves(caller, entity, row)
+            if row is None:
+                raise HTTPException(404, "not found")
+            out = to_json(row)
+            if entity in spec.workflows:
+                out.update(move_options(conn, caller, entity, row))
         return out
 
     @router.post("/{entity}", status_code=201)
@@ -327,7 +345,7 @@ def build_router(spec: Spec) -> APIRouter:
     @router.post("/{entity}/{rid}/moves/{move}")
     def make_move(entity: str, rid: str, move: str, caller: Caller = CallerDep,
                   body: dict = Body(default_factory=dict)) -> dict:
-        if not wf or entity != wf.entity:
+        if entity not in spec.workflows:
             raise HTTPException(404, f"{entity} has no workflow")
         version = body.pop("version", None)
         if not isinstance(version, int):
@@ -347,14 +365,14 @@ def build_router(spec: Spec) -> APIRouter:
             try:
                 with conn.transaction():
                     _, effects = engine.move(conn, caller.user_id, caller.roles, perms.moves(caller),
-                                             rid_u, move, values, version)
+                                             entity, rid_u, move, values, version)
             except MoveRefused as e:
                 if e.status == 403:
                     raise deny(caller, move, entity, rid, e.detail)
                 raise HTTPException(e.status, {"message": e.detail, "missing": e.missing} if e.missing else e.detail)
             after = get_one(conn, caller, entity, rid_u)
-        out = to_json(after)
-        out["allowed_moves"] = allowed_moves(caller, entity, after)
+            out = to_json(after) if after else {"id": rid}
+            out.update(move_options(conn, caller, entity, after))
         out["effects"] = {"rules": effects.rules, "timers": effects.timers}
         return out
 

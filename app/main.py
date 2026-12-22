@@ -1,4 +1,4 @@
-"""Work orders pilot API. Build steps 1-5: sign-in, tenancy, spec loading, internal API, workflow engine, screens."""
+"""Business app templates API: Work orders and Approvals, loaded together from their specs."""
 import os
 from pathlib import Path
 
@@ -9,12 +9,15 @@ from .api import build_router
 from .screens_api import build_screens_router
 from .auth import Caller, CallerDep
 
-SPEC_PATH = Path(os.getenv("SPEC_PATH", Path(__file__).resolve().parent.parent / "templates/work_orders.yaml"))
+TEMPLATES = Path(__file__).resolve().parent.parent / "templates"
+# Comma-separated in SPEC_PATHS to load others; all are combined and checked as one.
+SPEC_PATHS = [Path(p) for p in os.getenv("SPEC_PATHS", "").split(",") if p] or [
+    TEMPLATES / "work_orders.yaml", TEMPLATES / "approvals.yaml"]
 
-# Read and check the spec at start-up: a spec that fails its checks stops the app starting.
-SPEC = spec_mod.load(SPEC_PATH)
+# Read and check the specs at start-up: a spec that fails its checks stops the app starting.
+SPEC = spec_mod.load_all(SPEC_PATHS)
 
-app = FastAPI(title="Work orders pilot", version="0.5.0")
+app = FastAPI(title="Business app templates", version="0.6.0")
 
 
 @app.get("/health")

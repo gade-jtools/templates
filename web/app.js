@@ -197,9 +197,16 @@ async function screenCreate(form) {
   return [el];
 }
 
+// Moves to offer on a row: those the screen lists, that the server says this person may make now.
 function movesFrom(row, allowed) {
-  const mine = SPEC.moves.filter(m => allowed.includes(m.name) && m.from === row.status);
-  return mine;
+  const now = row.allowed_moves || allowed;
+  return SPEC.moves.filter(m => allowed.includes(m.name) && now.includes(m.name) && m.from === row.status);
+}
+const moveName = m => m.label || human(m.name);
+// Why a move this person could make is not open yet, e.g. "waiting for approval AP-3".
+function blockedNotes(row, allowed) {
+  return Object.entries(row.blocked_moves || {}).filter(([n]) => allowed.includes(n))
+    .map(([n, why]) => h("span", { class: "quiet" }, `${moveName(SPEC.moves.find(m => m.name === n) || { name: n })}: ${why}`));
 }
 
 async function moveButton(entity, row, m, after) {
@@ -210,14 +217,14 @@ async function moveButton(entity, row, m, after) {
     if (box.firstChild) { box.replaceChildren(); return; }
     const err = h("p", { class: "error", role: "alert" });
     const f = h("form", { class: "inline" }, await fieldset(entity, fieldNeeds, row, fieldNeeds), err,
-      h("div", { class: "actions" }, h("button", { class: "primary", type: "submit" }, human(m.name))));
+      h("div", { class: "actions" }, h("button", { class: "primary", type: "submit" }, moveName(m))));
     f.addEventListener("submit", async ev => { ev.preventDefault(); err.textContent = ""; await doMove(readInputs(entity, f), err); });
     box.replaceChildren(f);
-  } }, human(m.name));
+  } }, moveName(m));
   async function doMove(values, err) {
     try {
       await api(`/${entity}/${row.id}/moves/${m.name}`, { method: "POST", json: { version: row.version, ...values } });
-      toast(`${labelOf(entity, row)}: ${human(m.name)} done`); after();
+      toast(`${labelOf(entity, row)}: ${moveName(m)} done`); after();
     } catch (e) {
       const msg = e.missing.length ? `${e.message}` : e.message;
       if (err) err.textContent = msg; else toast(msg);
@@ -239,6 +246,7 @@ async function table(def, { onRow } = {}) {
     const cells = columns.map((c, i) => h("td", { class: i > 2 ? "hide-sm" : "" }, show(entity, c, row[c])));
     const acts = [];
     for (const m of movesFrom(row, actions)) acts.push(...await moveButton(entity, row, m, () => render()));
+    acts.push(...blockedNotes(row, actions));
     if (onRow) acts.push(h("button", { type: "button", onclick: () => onRow(row) }, "Open"));
     rows.push(h("tr", {}, cells, h("td", {}, h("div", { class: "actions" }, acts))));
   }
@@ -258,7 +266,8 @@ async function screenDetail(form, id) {
     h("h2", {}, `${labelOf(entity, row)} · ${row.title || ""}`),
     h("p", {}, show(entity, "status", row.status), " ", row.due_by ? ["Due by ", show(entity, "due_by", row.due_by)] : ""),
     row.description ? h("p", {}, row.description) : null,
-    h("div", { class: "actions" }, (await Promise.all(movesFrom(row, row.allowed_moves || []).map(m => moveButton(entity, row, m, () => render())))).flat()));
+    h("div", { class: "actions" }, (await Promise.all(movesFrom(row, row.allowed_moves || []).map(m => moveButton(entity, row, m, () => render())))).flat(),
+      blockedNotes(row, Object.keys(row.blocked_moves || {}))));
   const parts = [h("p", {}, h("a", { href: `#/${SPEC.current}` }, "← Back")), head];
   const grid = h("div", { class: "detail" });
   for (const child of form.children || []) {
@@ -286,8 +295,12 @@ async function screenDetail(form, id) {
 
 async function screenSignoff(form) {
   const m = SPEC.moves.find(x => x.name === form.move);
-  const { items } = await api(`/${form.entity}?status=${encodeURIComponent(m.from)}&limit=100`);
-  if (!items.length) return [h("p", { class: "quiet" }, `No jobs are ${human(m.from).toLowerCase()}.`)];
+  const { items: all } = await api(`/${form.entity}?status=${encodeURIComponent(m.from)}&limit=100`);
+  const items = all.filter(r => (r.allowed_moves || []).includes(m.name));
+  const waiting = all.filter(r => r.blocked_moves?.[m.name])
+    .map(r => h("li", {}, `${labelOf(form.entity, r)} · ${r.title}: ${r.blocked_moves[m.name]}`));
+  const note = waiting.length ? h("div", { class: "card" }, h("p", {}, "Not ready to sign off yet:"), h("ul", {}, waiting)) : null;
+  if (!items.length) return [h("p", { class: "quiet" }, `No jobs are ready to ${moveName(m).toLowerCase()}.`), note];
   const sel = h("select", { name: "job", required: true }, items.map(r => h("option", { value: r.id }, `${labelOf(form.entity, r)} · ${r.title}`)));
   const canvas = h("canvas", { class: "sign", "aria-label": "Signature pad" });
   const err = h("p", { class: "error", role: "alert" });
@@ -321,9 +334,9 @@ async function screenSignoff(form) {
       err.textContent = e.missing.length ? `Not yet: ${e.missing.map(human).join(", ")} missing.` : e.message;
       submit.disabled = false;
     }
-  } }, `Sign and ${human(m.name).toLowerCase()}`);
+  } }, `Sign and ${moveName(m).toLowerCase()}`);
   return [h("div", { class: "card fields" }, h("label", {}, "Job", sel), h("p", { class: "quiet" }, "The requester signs below to confirm the job is done."), canvas, err,
-    h("div", { class: "actions" }, clear, submit))];
+    h("div", { class: "actions" }, clear, submit)), note];
 }
 
 async function screenReport(form) {
@@ -358,7 +371,7 @@ async function render() {
   $main.replaceChildren(h("p", { class: "quiet" }, "Loading…"));
   try {
     const body = id && form.kind === "list" ? await screenDetail(form, id) : await kinds[form.kind](form);
-    $main.replaceChildren(h("h1", {}, form.title || human(SPEC.current)), ...body);
+    $main.replaceChildren(h("h1", {}, form.title || human(SPEC.current)), ...body.filter(Boolean));
   } catch (e) {
     if (e.message !== "signing in") $main.replaceChildren(h("h1", {}, form.title), h("p", { class: "error" }, e.message));
   }

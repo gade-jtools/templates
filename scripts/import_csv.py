@@ -20,7 +20,7 @@ from psycopg.rows import dict_row
 
 from app import csv_io, spec as spec_mod, storage
 from app.config import settings
-from app.main import SPEC_PATH
+from app.main import SPEC
 from app.tenancy import tenant_by_slug
 
 
@@ -35,7 +35,7 @@ def main() -> int:
     t = tenant_by_slug(args.tenant)
     if t is None:
         ap.error(f"no tenant {args.tenant}")
-    spec = spec_mod.load(SPEC_PATH)
+    spec = SPEC
     if args.file.startswith("s3:"):
         key = args.file[3:]
         data = storage.s3().get_object(Bucket=settings.s3_bucket, Key=key)["Body"].read()

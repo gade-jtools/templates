@@ -61,7 +61,6 @@ def _names(realm: str, ids: list[str]) -> dict[str, str]:
 def build_screens_router(spec: Spec) -> APIRouter:
     router = APIRouter(prefix="/api")
     perms = Permissions(spec)
-    wf = spec.workflow
 
     def connect(caller: Caller):
         return psycopg.connect(settings.dsn(caller.tenant.db_name), row_factory=dict_row)
@@ -79,12 +78,13 @@ def build_screens_router(spec: Spec) -> APIRouter:
                 "can_create": perms.can(caller, "create", ename),
                 "can_update": perms.can(caller, "update", ename),
             }
-        moves = [{"name": m.name, "from": m.src, "to": m.dst, "who": m.who, "needs": list(m.needs)}
-                 for m in (wf.moves if wf else ()) if m.name in perms.moves(caller)]
+        moves = [{"name": m.name, "entity": m.entity, "label": m.label, "from": m.src, "to": m.dst,
+                  "who": m.who, "needs": list(m.needs)}
+                 for wf in spec.workflows.values() for m in wf.moves if m.name in perms.moves(caller)]
         return {"template": spec.template, "version": spec.version, "tenant": caller.tenant.slug,
                 "username": caller.username, "roles": sorted(caller.roles),
                 "forms": forms, "entities": entities, "moves": moves,
-                "workflow": {"entity": wf.entity, "states": list(wf.states)} if wf else None}
+                "workflows": {e: list(wf.states) for e, wf in spec.workflows.items()}}
 
     @router.get("/_people")
     def people(ids: str, caller: Caller = CallerDep) -> dict:

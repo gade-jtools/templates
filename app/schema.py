@@ -121,14 +121,14 @@ def plan(conn: psycopg.Connection, spec: Spec) -> list[Step]:
     existing = _existing(conn)
     problems: list[str] = []
     steps: list[Step] = []
-    wf = spec.workflow
 
     for table in existing:
         if table not in spec.entities:
             problems.append(f"table '{table}' is not in the spec; dropping it would lose its data")
 
     for table, fields in spec.entities.items():
-        is_wf = wf is not None and wf.entity == table
+        wf = spec.workflows.get(table)
+        is_wf = wf is not None
         have = existing.get(table)
 
         for f in fields.values():

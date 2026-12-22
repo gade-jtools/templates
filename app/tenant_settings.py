@@ -75,7 +75,7 @@ def read(conn) -> dict:
 
 def plan(current: dict, *, tz: str | None = None, days: str | None = None, hours: str | None = None,
          sla: dict[str, str] | None = None, cost_limit: str | None = None,
-         remind_before: str | None = None, escalate_after: str | None = None) -> dict:
+         approval_limit: str | None = None, remind_before: str | None = None, escalate_after: str | None = None) -> dict:
     """Return the settings that would change, checked; raise SettingsError on any bad value."""
     wh = dict(current.get("working_hours") or {})
     if tz is not None:
@@ -103,6 +103,8 @@ def plan(current: dict, *, tz: str | None = None, days: str | None = None, hours
                                   **{p: parse_duration(v, day) for p, v in sla.items()}}
     if cost_limit is not None:
         changes["cost_limit"] = parse_money(cost_limit)
+    if approval_limit is not None:
+        changes["approval_level1_limit"] = parse_money(approval_limit)
     if remind_before is not None:
         changes["remind_before_minutes"] = parse_duration(remind_before, day)
     if escalate_after is not None:

@@ -44,6 +44,11 @@ Phase 2, started: `templates/approvals/template.yaml`, loaded together with Work
   On those days (tenant time zone) the stand-in has the approver role: screens, emails and moves,
   work orders included. A stand-in cannot name stand-ins, and still cannot decide their own request.
 
+Phase 3, done: the kernel (`kernel/`) names no template (`docs/phase3-kernel-plan.md`). To add a template, write
+`templates/<name>/template.yaml`, list it in `templates/load.yaml`, and run `scripts.apply_spec` for every tenant.
+`templates/visitor_log/` is a small example in YAML alone; it is not loaded. To try it on a tenant of its own, set
+`SPEC_PATHS=templates/visitor_log/template.yaml` for the scripts and the server.
+
 ## Run locally
 
 ```sh
@@ -59,7 +64,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 .venv/bin/python -m scripts.run_scheduler  # fires due timers every minute; emails via Postmark when
                                            # POSTMARK_SERVER_TOKEN and MAIL_FROM are set
 .venv/bin/python -m pytest tests           # sign-in tests need tenants pilot-it and other-co with a user each;
-                                           # API tests make their own tenant, api-test
+                                           # API tests make their own tenants, api-test and visitor-test
 ```
 
 Local stand-ins for AWS: Postgres for RDS, S3Mock for S3. Settings come from environment variables (see `kernel/config.py`).

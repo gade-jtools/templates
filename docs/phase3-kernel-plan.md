@@ -1,6 +1,6 @@
 # Phase 3: pull the shared kernel out of the two templates
 
-Status: steps 1 to 9 done (2026-12-21); no mentions left. Written against commit 8508208 (109 tests).
+Status: done, all ten steps (2026-12-21); no mentions left. Written against commit 8508208 (109 tests).
 
 ## Goal
 
@@ -74,11 +74,16 @@ Each step keeps every test passing and is its own commit.
 9. **Packages (done).** `app/` is now `kernel/`, started as `kernel.main:app`. Each template is a
    folder with its `template.yaml` and any extensions: `templates/work_orders/`,
    `templates/approvals/`. `templates/load.yaml` lists the ones the app loads, so adding a
-   template needs no kernel change. The Dockerfile, scripts and READMEs followed. Before the move, in its own commit (done): the template wording the
-   boundary test cannot see went into the specs too, as `says`, `note`, `texts` and `title`,
-   each with a neutral default.
-10. **Proof.** Add a small third template as YAML alone, such as a visitor log with a
-    two-step workflow. Its tests run with no kernel change.
+   template needs no kernel change. The Dockerfile, scripts and READMEs followed.
+   Before the move, in its own commit: the template wording the boundary test cannot see
+   went into the specs too, as `says`, `note`, `texts` and `title`, each with a neutral default.
+10. **Proof (done).** `templates/visitor_log/template.yaml`: a visitor log with a two-step
+    workflow, YAML alone. `tests/test_visitor_log.py` runs it as its own server on its own
+    tenant. It is not in `templates/load.yaml`, so no tenant has it.
+    It found one assumption the boundary test could not see: a record's name came from a field
+    called `title`. That was fixed first, in its own commit; the template itself needed no
+    kernel change. Two limits it showed, left for later: a status rule can tell a role but not
+    one person (the host, say), and every tenant of a deployment gets the same templates.
 
 ## Risks
 

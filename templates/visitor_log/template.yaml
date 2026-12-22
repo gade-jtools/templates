@@ -1,0 +1,64 @@
+# Visitor log template spec: who is expected, who is in the building, who has left.
+# YAML alone, with no code of its own: the proof that a template needs no kernel change.
+# Not in templates/load.yaml, so no tenant gets it until someone adds it there.
+template: visitor_log
+title: Visitor log
+version: 1.0
+
+entities:
+  visit:
+    number: { type: auto, prefix: V- }
+    visitor: { type: text, required: true }
+    company: { type: text }
+    host: { type: ref, to: user, required: true }      # whoever expects the visitor
+    expected_at: { type: datetime, required: true }
+    badge: { type: text }
+    notes: { type: long_text }
+
+workflow:
+  entity: visit
+  states: [expected, signed_in, signed_out]
+  initial: expected
+  moves:
+    - { name: sign_in, from: expected, to: signed_in, who: reception, needs: [badge] }
+    - { name: sign_out, from: signed_in, to: signed_out, who: reception }
+
+# Someone still signed in after a long visit has probably left without signing out.
+deadlines:
+  - { entity: visit, in: [signed_in], remind: reception, after: long_visit_after_minutes,
+      remind_says: is still signed in }
+
+settings:
+  long_visit_after_minutes: { type: duration, default: 1d,
+                              about: "remind reception when a visitor has been signed in this long" }
+
+rules:
+  - name: tell_reception
+    when: { status: expected }
+    do: { notify_role: reception }
+
+roles:
+  host: { create: [visit], read: [mine.host] }
+  reception: { read: [visit], move: [sign_in, sign_out] }
+
+forms:
+  expect_visitor:
+    title: Expect a visitor
+    role: host
+    kind: create
+    entity: visit
+    fields: [visitor, company, expected_at, notes]
+  my_visitors:
+    title: My visitors
+    role: host
+    kind: list
+    entity: visit
+    columns: [visitor, status, expected_at, company]
+  front_desk:
+    title: Front desk
+    role: reception
+    kind: list
+    entity: visit
+    filter: { status: "expected,signed_in" }
+    columns: [visitor, status, expected_at, host, company, badge]
+    actions: [sign_in, sign_out]

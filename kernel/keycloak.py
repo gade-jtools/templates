@@ -46,6 +46,11 @@ def keycloak_lookup() -> httpx.Client:
     )
 
 
+def display_name(user: dict) -> str:
+    """How a person is shown on the screens: "First Last", or their username."""
+    return " ".join(p for p in (user.get("firstName"), user.get("lastName")) if p) or user.get("username", "")
+
+
 def user_by_email(kc: httpx.Client, realm: str, email: str) -> dict | None:
     r = kc.get(f"/{realm}/users", params={"email": email, "exact": "true"})
     r.raise_for_status()

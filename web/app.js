@@ -321,29 +321,30 @@ async function screenDetail(form, id) {
     facts,
     h("div", { class: "actions" }, (await Promise.all(movesFrom(row, row.allowed_moves || []).map(m => moveButton(entity, row, m, () => render())))).flat(),
       blockedNotes(row, Object.keys(row.blocked_moves || {}))));
-  const parts = [h("p", {}, h("a", { href: `#/${SPEC.current}` }, "← Back")), head];
+  const back = form.own ? h("button", { type: "button", onclick: () => history.back() }, "← Back") : h("a", { href: `#/${SPEC.current}` }, "← Back");
+  const parts = [h("p", {}, back), head];
   const grid = h("div", { class: "detail" });
   for (const child of form.children || []) {
     const ref = Object.entries(fieldsOf(child)).find(([, f]) => f.type === "ref" && f.to === entity)[0];
     const shown = Object.keys(fieldsOf(child)).filter(n => n !== ref && !fieldsOf(child)[n].computed);
     const listed = await table({ entity: child, columns: shown, filter: { [ref]: id } });
     const err = h("p", { class: "error", role: "alert" });
-    const defaults = {};
+    const mayAdd = SPEC.entities[child].can_create && !form.own, defaults = {};
     // Fields pointing at a person record (one sign-in, one record) start as the caller's own.
-    for (const [n, f] of Object.entries(fieldsOf(child))) {
+    if (mayAdd) for (const [n, f] of Object.entries(fieldsOf(child))) {
       const person = f.type === "ref" && SPEC.entities[f.to]?.person;
       if (!person) continue;
       const mine = await api(`/${f.to}?${person}=${encodeURIComponent(SPEC.user_id)}`).catch(() => ({ items: [] }));
       if (mine.items[0]) defaults[n] = mine.items[0].id;
     }
-    const add = h("form", { class: "inline" }, await fieldset(child, shown, defaults), err,
+    const add = mayAdd && h("form", { class: "inline" }, await fieldset(child, shown, defaults), err,
       h("div", { class: "actions" }, h("button", { class: "primary", type: "submit" }, `Add ${human(child).toLowerCase()}`)));
-    add.addEventListener("submit", async ev => {
+    if (add) add.addEventListener("submit", async ev => {
       ev.preventDefault(); err.textContent = "";
       try { await api(`/${child}`, { method: "POST", json: { ...await readInputs(child, add), [ref]: id } }); render(); }
       catch (e) { err.textContent = e.message; }
     });
-    grid.append(h("section", { class: "card" }, h("h2", {}, human(child)), listed, SPEC.entities[child].can_create ? add : null));
+    grid.append(h("section", { class: "card" }, h("h2", {}, human(child)), listed, add));
   }
   parts.push(grid);
   return parts;
@@ -445,8 +446,8 @@ async function screenNotes() {
         h("time", { datetime: n.at }, `${showAs({ type: "datetime" }, n.at)}${n.read_at ? "" : " · unread"}`)));
     const read = async () => { if (!n.read_at) await readNotes({ ids: [n.id] }); };
     li.append(h("div", { class: "actions" },
-      n.screen ? h("button", { type: "button", onclick: async () => {
-        try { await read(); location.hash = `#/${n.screen}/${n.entity_id}`; } catch (e) { toast(e.message); }
+      n.entity_id && (n.screen || SPEC.entities[n.entity]?.can_read) ? h("button", { type: "button", onclick: async () => {
+        try { await read(); location.hash = recordLink(n.entity, n.entity_id, n.screen); } catch (e) { toast(e.message); }
       } }, "Open") : null,
       n.read_at ? null : h("button", { type: "button", onclick: async () => {
         try { await read(); li.replaceWith(line({ ...n, read_at: true })); } catch (e) { toast(e.message); }
@@ -470,20 +471,55 @@ async function screenNotes() {
   return [all, list, older];
 }
 
+// ---------- search, and any record ----------
+const FIND = "_search", RECORD = "_record";
+const $find = document.getElementById("find"), $q = document.getElementById("q");
+$find.addEventListener("submit", ev => {
+  ev.preventDefault();
+  const to = `#/${FIND}/${encodeURIComponent($q.value.trim())}`;
+  if (location.hash === to) render(); else location.hash = to;
+});
+// Where a record opens: on a list screen of this person's, else on a page of its own.
+const recordLink = (entity, id, screen) => screen ? `#/${screen}/${id}` : `#/${RECORD}/${entity}/${id}`;
+
+async function screenFind(q) {
+  $q.value = q;
+  const { groups, people_searched } = await api(`/_search?q=${encodeURIComponent(q)}`);
+  const out = [h("p", { class: "quiet" }, groups.length ? `Records matching “${q}”.` : `Nothing you can see matches “${q}”.`)];
+  if (!people_searched) out.push(h("p", { class: "error" }, "People's names could not be searched just now."));
+  for (const g of groups) {
+    out.push(h("h2", {}, human(g.entity)), h("ul", { class: "notes hits" }, g.items.map(i => h("li", {}, h("div", {},
+      h("a", { href: recordLink(i.opens.entity, i.opens.id, i.opens.screen) }, i.label), i.status ? h("span", { class: "status" }, human(i.status)) : null,
+      i.parent ? h("div", {}, `On ${i.parent}`) : null,
+      i.why.map(w => h("div", { class: "quiet" }, `${human(w.field)}: ${w.text}`)))))));
+    if (g.more) out.push(h("p", { class: "quiet" }, `The first ${g.items.length} are shown. Add a word to narrow it down.`));
+  }
+  return out;
+}
+
+// A record on a page of its own, for someone with no list screen for it: all it holds, and what is under it.
+async function screenRecord(entity, id) {
+  if (!SPEC.entities[entity]?.can_read) throw new Error("There is no such record, or you may not see it.");
+  const under = Object.keys(SPEC.entities).filter(e => SPEC.entities[e].can_read && !SPEC.workflows[e]
+    && Object.values(fieldsOf(e)).find(f => f.type === "ref" && f.to === entity)?.required);
+  return screenDetail({ entity, columns: Object.keys(fieldsOf(entity)), children: SPEC.workflows[entity] ? under : [], own: true }, id);
+}
+
 // ---------- shell ----------
 async function render() {
-  const [, name, id] = (location.hash || "").split("/");
+  const [, name, id, rid] = (location.hash || "").split("/");
   const names = Object.keys(SPEC.forms), notes = name === NOTES;
+  const special = { [NOTES]: () => screenNotes(), [FIND]: () => screenFind(decodeURIComponent(id || "")), [RECORD]: () => screenRecord(id, rid) }[name];
   SPEC.current = names.includes(name) ? name : names[0];
   for (const a of document.querySelectorAll("#nav a")) {
-    if (!notes && a.dataset.name === SPEC.current) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
+    if (!special && a.dataset.name === SPEC.current) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
   }
   if (notes) $bell.setAttribute("aria-current", "page"); else { $bell.removeAttribute("aria-current"); checkBell(); }
-  if (!SPEC.current && !notes) { $main.replaceChildren(h("p", {}, "You have no screens. Ask an admin for a role.")); return; }
-  const form = notes ? { title: "Notifications" } : SPEC.forms[SPEC.current];
+  if (!SPEC.current && !special) { $main.replaceChildren(h("p", {}, "You have no screens. Ask an admin for a role.")); return; }
+  const form = special ? { title: { [NOTES]: "Notifications", [FIND]: "Search", [RECORD]: human(id || "Record") }[name] } : SPEC.forms[SPEC.current];
   $main.replaceChildren(h("p", { class: "quiet" }, "Loading…"));
   try {
-    const body = notes ? await screenNotes() : id && form.kind === "list" ? await screenDetail(form, id) : await kinds[form.kind](form);
+    const body = special ? await special() : id && form.kind === "list" ? await screenDetail(form, id) : await kinds[form.kind](form);
     $main.replaceChildren(h("h1", {}, form.title || human(SPEC.current)), ...body.filter(Boolean));
   } catch (e) {
     if (e.message !== "signing in") $main.replaceChildren(h("h1", {}, form.title), h("p", { class: "error" }, e.message));
@@ -517,6 +553,7 @@ async function start() {
   document.getElementById("who").replaceChildren(...[`${SPEC.username} · ${SPEC.tenant}`,
     covering.length ? h("span", { class: "quiet" }, ` · ${covering.join("; ")}`) : null,
     h("button", { type: "button", onclick: logout }, "Sign out")].filter(Boolean));
+  $find.hidden = false;
   window.addEventListener("hashchange", render);
   setInterval(checkBell, 60000);
   render();

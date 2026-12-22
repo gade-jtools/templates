@@ -36,10 +36,10 @@ _NAMES: dict[tuple[str, str], tuple[float, str]] = {}  # (realm, user id) -> (fe
 _NAMES_TTL = 300
 
 
-def _names(realm: str, ids: list[str]) -> dict[str, str]:
+def names(realm: str, ids: list[str]) -> dict[str, str]:
     """User id -> "First Last" (or username), cached for five minutes. Unknown ids are left out."""
     import time
-    from .keycloak import keycloak_lookup, user_by_id
+    from .keycloak import display_name, keycloak_lookup, user_by_id
 
     now, out, missing = time.monotonic(), {}, []
     for i in ids:
@@ -53,7 +53,7 @@ def _names(realm: str, ids: list[str]) -> dict[str, str]:
             for i in missing:
                 u = user_by_id(kc, realm, i)
                 if u:
-                    name = " ".join(p for p in (u.get("firstName"), u.get("lastName")) if p) or u.get("username", "")
+                    name = display_name(u)
                     _NAMES[(realm, i)] = (now, name)
                     out[i] = name
     return out
@@ -90,13 +90,14 @@ def build_screens_router(spec: Spec, reports: dict[str, Callable]) -> APIRouter:
                 "name": name_field(spec, ename),
                 # The field holding the time it must be finished by, if it has a clock.
                 "clock": spec.clocks[ename].field if ename in spec.clocks else None,
+                "can_read": perms.read_filter(caller, ename).clause is not None,
                 "can_create": perms.can(caller, "create", ename),
                 "can_update": perms.can(caller, "update", ename),
             }
         moves = [{"name": m.name, "entity": m.entity, "label": m.label, "from": m.src, "to": m.dst,
                   "who": m.who, "needs": list(m.needs)}
                  for wf in spec.workflows.values() for m in wf.moves if m.name in perms.moves(caller)]
-        covering = _names(caller.tenant.realm, [s["user"] for s in caller.standing_in_for])
+        covering = names(caller.tenant.realm, [s["user"] for s in caller.standing_in_for])
         return {"standing_in_for": [{"name": covering.get(s["user"], "someone"), "until": s["until"]}
                                     for s in caller.standing_in_for],
                 "template": spec.template, "version": spec.version, "tenant": caller.tenant.slug,
@@ -115,7 +116,7 @@ def build_screens_router(spec: Spec, reports: dict[str, Callable]) -> APIRouter:
                 uuid.UUID(i)
             except ValueError:
                 raise HTTPException(422, f"not a user id: {i}") from None
-        return {"names": _names(caller.tenant.realm, wanted)}
+        return {"names": names(caller.tenant.realm, wanted)}
 
     @router.get("/_people/choices")
     def people_choices(entity: str, field: str, caller: Caller = Me) -> dict:
@@ -129,14 +130,12 @@ def build_screens_router(spec: Spec, reports: dict[str, Callable]) -> APIRouter:
             who = own_roles(caller)
         if not (perms.can(who, "create", entity) or perms.can(who, "update", entity)):
             raise HTTPException(403, f"you may not fill in {entity}.{field}")
-        from .keycloak import keycloak_lookup
+        from .keycloak import display_name, keycloak_lookup
         with keycloak_lookup() as kc:
             r = kc.get(f"/{caller.tenant.realm}/users", params={"max": 500, "briefRepresentation": "true"})
             r.raise_for_status()
             users = [u for u in r.json() if u.get("enabled", True) and not u.get("username", "").startswith("service-account-")]
-        people = [{"id": u["id"],
-                   "name": " ".join(p for p in (u.get("firstName"), u.get("lastName")) if p) or u.get("username", "")}
-                  for u in users if u["id"] != caller.user_id]
+        people = [{"id": u["id"], "name": display_name(u)} for u in users if u["id"] != caller.user_id]
         return {"items": sorted(people, key=lambda p: p["name"].lower())}
 
     @router.post("/files", status_code=201)

@@ -74,7 +74,7 @@ class Permissions:
             sql.Identifier(person), sql.Identifier(user_field)), (caller.user_id,)).fetchone()
         return row["id"] if row else None
 
-    def _parent_ref(self, entity: str) -> tuple[str, str] | None:
+    def parent(self, entity: str) -> tuple[str, str] | None:
         """(field, workflow entity) a child entity points at, if any."""
         for f in self.spec.entities[entity].values():
             if f.type == "ref" and f.to in self.wf_entities:
@@ -108,9 +108,9 @@ class Permissions:
             return self._scope_on_workflow(caller, t, entity)
         if "all" in reads or entity in reads:
             return ALL
-        parent = self._parent_ref(entity)
-        if parent:
-            ref, wf_entity = parent
+        above = self.parent(entity)
+        if above:
+            ref, wf_entity = above
             inner = self._scope_on_workflow(caller, sql.Identifier("p"), wf_entity)
             if inner.clause is None:
                 return NONE

@@ -9,7 +9,8 @@ from . import reports as reports_mod
 from . import spec as spec_mod
 from .api import build_router
 from .notifications import build_notifications_router
-from .screens_api import build_screens_router
+from .screens_api import build_screens_router, names
+from .search import build_search_router
 from .auth import Caller, CallerDep, use_roles
 
 TEMPLATES = Path(__file__).resolve().parent.parent / "templates"
@@ -51,6 +52,7 @@ def public_config() -> dict:
 
 # Generated routes come last so "me", "notifications", "files", "reports" and "_spec" are never read as entity names.
 app.include_router(build_notifications_router(SPEC))
+app.include_router(build_search_router(SPEC, names))
 app.include_router(build_screens_router(SPEC, REPORTS))
 app.include_router(build_router(SPEC))
 

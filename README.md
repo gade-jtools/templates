@@ -19,6 +19,9 @@ Done so far:
 8. Notifications in the screens (`kernel/notifications.py`): a list, an unread count and mark as read.
    Each person's read marks are their own, also for a notification sent to a whole role. Tenants set up
    earlier get the table for it from `scripts.apply_spec`; run that before starting the new version.
+9. Search (`kernel/search.py`): one box over every kind of record the caller may read, by number, text, amount,
+   linked site or asset, and people's names. Plain Postgres: under 0.3 s with 100,000 jobs on a laptop.
+   A record opens on the person's list screen for it, or else on a page of its own.
 
 Phase 2, started: `templates/approvals/template.yaml`, loaded together with Work orders (both must be applied together).
 

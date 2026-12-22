@@ -159,6 +159,9 @@ def test_due_timers_notify_the_right_people(as_, world):
                      {"to_user": None, "to_role": "manager"}]
     assert timers(job) == []
     mine = client.get("/api/notifications", headers=as_("dispatcher1")).json()["items"]
+    due = dt.datetime.fromisoformat(job["due_by"])                # the test tenant's clock is UTC
+    late = next(n["message"] for n in mine if job["number"] in n["message"] and "past its due-by" in n["message"])
+    assert f"({due:%a} {due.day} {due:%b %Y, %H:%M} UTC)" in late
     assert any(job["number"] in n["message"] for n in mine)
 
 

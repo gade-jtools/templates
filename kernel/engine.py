@@ -488,7 +488,7 @@ class Engine:
             clock = self.spec.clocks.get(entity)
             timer = next((c for c in clock.timers if c.name == t["kind"]), None) if clock else None
             if row is not None and timer is not None and row["status"] not in clock.idle:
-                due = row[clock.field].isoformat(timespec="minutes") if row[clock.field] else "?"
+                due = self.calendar(self.config(conn)).say(row[clock.field]) if row[clock.field] else "?"
                 message = f"{self._label(entity, row)} {timer.says.replace('{due}', due)}"
                 if timer.person is None:
                     self.notify(conn, entity, message, role=timer.role, rid=row["id"])

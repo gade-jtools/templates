@@ -22,6 +22,11 @@ class Calendar:
             tz=ZoneInfo(cfg.get("tz", "UTC")),
         )
 
+    def say(self, at: dt.datetime) -> str:
+        """A time in words, on the tenant's clock: Thu 24 Dec 2026, 17:00 GMT."""
+        t = at.astimezone(self.tz)
+        return f"{t:%a} {t.day} {t:%b %Y, %H:%M %Z}"
+
     def _window(self, day: dt.date) -> tuple[dt.datetime, dt.datetime] | None:
         if day.weekday() not in self.days:
             return None

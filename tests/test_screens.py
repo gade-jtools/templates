@@ -95,3 +95,9 @@ def test_people_names_come_from_the_callers_own_realm(as_, world):
     assert client.get("/api/_people?ids=not-an-id", headers=as_("requester1")).status_code == 422
     unknown = "00000000-0000-0000-0000-000000000000"
     assert client.get(f"/api/_people?ids={unknown}", headers=as_("requester1")).json() == {"names": {}}
+
+
+def test_screens_learn_the_clock_field_from_the_spec(as_, world):
+    entities = client.get("/api/_spec", headers=as_("manager1")).json()["entities"]
+    assert entities["work_order"]["clock"] == "due_by"
+    assert entities["approval_request"]["clock"] is None

@@ -9,11 +9,7 @@ from .kernel_boundary import mentions
 
 ALLOWED = {
     "app/engine.py": {
-        "due_by": 12,
-        "escalate_manager_after_minutes": 1,
-        "remind_before_minutes": 1,
-        "sla_minutes": 1,
-        "technician": 7,
+        "technician": 3,
         "work_order": 1
     },
     "app/screens_api.py": {
@@ -27,12 +23,8 @@ ALLOWED = {
         "unit_cost": 1,
         "work_order": 6
     },
-    "app/spec.py": {
-        "priority": 1
-    },
     "web/app.js": {
         "attachment": 3,
-        "due_by": 5,
         "work_order": 2
     }
 }

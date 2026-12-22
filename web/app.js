@@ -130,7 +130,7 @@ function show(entity, name, v) {
   if (name === "status") return h("span", { class: "status" }, human(v));
   if (f.type === "money") return (v / 100).toFixed(2);
   if (f.type === "datetime" || name.endsWith("_at")) {
-    const d = new Date(v), late = name === "due_by" && d < new Date();
+    const d = new Date(v), late = name === SPEC.entities[entity]?.clock && d < new Date();
     return h("span", { class: late ? "late" : "" }, d.toLocaleString([], { dateStyle: "medium", timeStyle: "short" }));
   }
   if (f.type === "bool") return v ? "Yes" : "No";
@@ -278,13 +278,14 @@ async function screenDetail(form, id) {
   await people(entity, [row]);
   for (const c of form.columns || []) { const f = fieldsOf(entity)[c]; if (f?.type === "ref" && f.to !== "user") await labels(f.to); }
   // The screen's other columns, and any long text, so a decision can be made from this page alone.
-  const shown = ["number", "title", "status", "due_by", "description"];
+  const clock = SPEC.entities[entity].clock;
+  const shown = ["number", "title", "status", clock, "description"];
   const facts = [...(form.columns || []), ...Object.keys(fieldsOf(entity)).filter(n => fieldsOf(entity)[n].type === "long_text")]
     .filter((c, i, all) => !shown.includes(c) && all.indexOf(c) === i && row[c] != null && row[c] !== "")
     .map(c => h("p", {}, h("b", {}, `${human(c)}: `), show(entity, c, row[c])));
   const head = h("div", { class: "card" },
     h("h2", {}, `${labelOf(entity, row)} · ${row.title || ""}`),
-    h("p", {}, show(entity, "status", row.status), " ", row.due_by ? ["Due by ", show(entity, "due_by", row.due_by)] : ""),
+    h("p", {}, show(entity, "status", row.status), " ", clock && row[clock] ? [`${human(clock)} `, show(entity, clock, row[clock])] : ""),
     row.description ? h("p", {}, row.description) : null,
     facts,
     h("div", { class: "actions" }, (await Promise.all(movesFrom(row, row.allowed_moves || []).map(m => moveButton(entity, row, m, () => render())))).flat(),

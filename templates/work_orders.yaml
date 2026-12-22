@@ -71,6 +71,22 @@ workflow:
         unless_open: { entity: approval_request, states: [submitted, level_2, returned] } }   # waits for cost approval
     - { name: close, from: completed, to: closed, who: manager }   # once Invoicing exists: system, when the invoice is sent
 
+# The due-by clock. The rule due_by_from_priority sets the time; this says when it runs. It pauses on
+# hold (keeping the working time left), stops in the stopped states, and runs in all others.
+# Timers go before, at, or after due-by, in working time, to everyone with the role, or only to the
+# person in the `person` field. Their names are stored with pending timers: renaming one drops those.
+clock:
+  entity: work_order
+  field: due_by
+  paused: [on_hold]
+  stopped: [completed, closed, rejected]
+  timers:
+    - { name: remind_technician, before: remind_before_minutes, role: technician, person: technician,
+        says: "is due by {due}" }
+    - { name: overdue_dispatcher, role: dispatcher, says: "is past its due-by ({due})" }
+    - { name: escalate_manager, after: escalate_manager_after_minutes, role: manager,
+        says: "is still open past its due-by ({due})" }
+
 # Totals over child records. A job's cost: parts (quantity x unit cost) plus time
 # (hours x hourly rate), in minor units; the cost rule below compares it with cost_limit.
 rollups:
@@ -91,7 +107,7 @@ settings:
 rules:
   - name: due_by_from_priority
     when: { entity: work_order, field: priority, changed: true }
-    do: { set: due_by, to: "now + sla_hours(priority)" }
+    do: { set: due_by, to: "now + sla_minutes(priority)" }
   - name: flag_over_cost_limit
     when: { entity: work_order, cost: { over: cost_limit } }
     # Over the limit while work is under way: ask Approvals, unless a request is already

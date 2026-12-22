@@ -42,7 +42,7 @@ CREATE TABLE IF NOT EXISTS timers (
     id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     entity      text NOT NULL,
     entity_id   uuid NOT NULL,
-    kind        text NOT NULL,          -- remind_technician, overdue_dispatcher, escalate_manager
+    kind        text NOT NULL,          -- a clock timer's name in the spec, or deadline:<state>:<step>:<role>
     due_at      timestamptz NOT NULL,
     done_at     timestamptz,
     cancelled   boolean NOT NULL DEFAULT false
@@ -74,7 +74,7 @@ CREATE TABLE IF NOT EXISTS email_outbox (
     last_error  text
 );
 
--- Working time left on a job's due-by clock while it is on hold.
+-- Working time left on a record's clock while it is paused.
 CREATE TABLE IF NOT EXISTS sla_pauses (
     entity             text NOT NULL,
     entity_id          uuid NOT NULL,

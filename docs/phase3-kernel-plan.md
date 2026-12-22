@@ -1,6 +1,6 @@
 # Phase 3: pull the shared kernel out of the two templates
 
-Status: steps 1 to 5 done (2026-12-21); 59 mentions left in 4 files. Written against commit 8508208 (109 tests).
+Status: steps 1 to 6 done (2026-12-21); 34 mentions left in 3 files. Written against commit 8508208 (109 tests).
 
 ## Goal
 
@@ -53,8 +53,12 @@ Each step keeps every test passing and is its own commit.
    (`from`, `multiply`, optional `hours_between`); the engine builds the SQL from it, and a
    cost rule uses its entity's `cost` rollup. A test now checks an exact parts-plus-time
    cost. Removed 6 mentions; the manager's cost report (step 8) can reuse it.
-6. **Clock.** The due-by clock moves into a spec section with its field, priorities,
-   reminder, escalation, paused and stopped states. Removes item 2 and part of 8.
+6. **Clock (done).** A spec's `clock:` section declares the field, the paused and stopped
+   states, and the timers: before, at or after the time, to a role or to the person in a
+   field, with their wording. How long each priority gets stays in the rule that sets the
+   field, which now names its setting: `now + sla_minutes(priority)`. The screens learn the
+   clock field from the spec. Timer names are unchanged, so timers already pending still
+   fire. Removed 25 mentions; `test_engine.py` is unchanged.
 7. **Approval request options.** Removes item 3.
 8. **Report extension point.** A template can ship Python reports. The kernel runs them
    inside the tenant's transaction, with the caller's permissions. The two manager reports

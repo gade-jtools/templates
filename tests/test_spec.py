@@ -152,3 +152,32 @@ def test_rollups_are_checked():
         raw = base()
         change(raw)
         assert any(says in p for p in refused(raw)), says
+
+
+def test_clocks_are_checked():
+    timer = {"name": "nudge", "role": "manager", "says": "is late"}
+    cases = [
+        (lambda c: c.update(field="title"), "'title' is not a datetime field"),
+        (lambda c: c.update(entity="site"), "'site' has no workflow"),
+        (lambda c: c["paused"].append("lost"), "unknown state 'lost'"),
+        (lambda c: c["paused"].append("closed"), "both paused and stopped"),
+        (lambda c: c.update(sound="ding"), "takes entity and field"),
+        (lambda c: c["timers"].append({"name": "nudge"}), "takes name, role and says"),
+        (lambda c: c["timers"].append({**timer, "name": "escalate_manager"}), "used twice"),
+        (lambda c: c["timers"].append({**timer, "role": "boss"}), "unknown role 'boss'"),
+        (lambda c: c["timers"].append({**timer, "after": "cost_limit"}), "not a declared duration setting"),
+        (lambda c: c["timers"].append({**timer, "before": "remind_before_minutes",
+                                       "after": "remind_before_minutes"}), "not both"),
+        (lambda c: c["timers"].append({**timer, "person": "site"}), "neither a sign-in nor a person record"),
+    ]
+    for change, says in cases:
+        raw = base()
+        change(raw["clock"])
+        assert any(says in p for p in refused(raw)), says
+
+
+def test_a_time_rule_needs_a_setting_for_that_field():
+    for to in ("now + cost_limit(priority)", "now + sla_minutes(title)", "now + nothing(priority)"):
+        raw = base()
+        raw["rules"][0]["do"]["to"] = to
+        assert any("is not a duration setting per work_order." in p for p in refused(raw)), to

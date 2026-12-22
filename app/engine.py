@@ -17,16 +17,13 @@ Deadlines (the spec's `deadlines`): a record that reaches a listed state gets a 
 role after some working time, and optionally an escalation to another later; leaving the state
 cancels them. Approval requests use these.
 
-Due-by clock (records with a due_by field; pilot behaviour, named here rather than in the spec):
-- running in the active states; paused in on_hold (the working time left is kept);
-  stopped in completed, closed and rejected
-- timers: remind the technician before due-by, tell dispatchers at due-by,
-  tell managers some working time after due-by; all set per tenant in tenant_config
+Clocks (the spec's `clock`): a time the record must be finished by, held in one of its fields.
+- running, paused (the working time left is kept) or stopped, by state
+- timers before, at or after that time, each telling a role or the person in a field
 """
 from __future__ import annotations
 
 import datetime as dt
-import re
 import uuid
 from dataclasses import dataclass, field
 
@@ -37,9 +34,6 @@ from . import spec as spec_mod
 from .spec import Move, Spec
 from .worktime import Calendar
 
-PAUSED_STATES = {"on_hold"}
-STOPPED_STATES = {"completed", "closed", "rejected"}
-SLA_EXPR = re.compile(r"^now \+ sla_hours\((\w+)\)$")
 MAX_RULE_DEPTH = 5
 
 
@@ -77,8 +71,10 @@ class Engine:
                     self.children[e] = (name, f.to)
                     break
 
-    def timed(self, entity: str) -> bool:
-        return entity in self.spec.workflows and "due_by" in self.spec.entities[entity]
+    def _idle(self, entity: str) -> frozenset[str]:
+        """States in which nobody is working on the record: its clock is paused or stopped."""
+        clock = self.spec.clocks.get(entity)
+        return clock.idle if clock else frozenset()
 
     def _rules(self, entity: str, kind: str):
         for rule in self.spec.rules:
@@ -92,6 +88,11 @@ class Engine:
     def config(conn) -> dict:
         return {r["key"]: r["value"] for r in conn.execute("SELECT key, value FROM tenant_config")}
 
+    def _minutes(self, cfg: dict, setting: str) -> int:
+        """A duration setting; its declared default if the spec is not yet applied to this tenant."""
+        value = cfg.get(setting)
+        return int(value if value is not None else spec_mod.setting_defaults(self.spec)[setting])
+
     def calendar(self, cfg: dict) -> Calendar:
         return Calendar.from_config(cfg.get("working_hours") or {})
 
@@ -99,6 +100,13 @@ class Engine:
 
     def _row(self, conn, entity: str, rid) -> dict:
         return conn.execute(sql.SQL("SELECT * FROM {} WHERE id = %s").format(sql.Identifier(entity)), (rid,)).fetchone()
+
+    def _person(self, conn, entity: str, row: dict, field_name: str) -> str | None:
+        """The sign-in a field names, directly or through a person record; None if it is empty."""
+        value, target = row.get(field_name), spec_mod.mine_target(self.spec, entity, field_name)
+        if value is None or target in (None, "user"):
+            return value if target else None
+        return self._row(conn, target, value)[spec_mod.person_user_field(self.spec, target)]
 
     def _audit(self, conn, actor: str, action: str, entity: str, rid, before=None, after=None) -> None:
         conn.execute(
@@ -153,9 +161,9 @@ class Engine:
                 continue
             row = self._row(conn, entity, rid)
             target, expr = do.get("set"), str(do.get("to", ""))
-            m = SLA_EXPR.match(expr)
+            m = spec_mod.TIME_FROM_NOW.match(expr)
             if target and m:
-                minutes = (cfg.get("sla_minutes") or {}).get(row[m.group(1)])
+                minutes = (cfg.get(m.group(1)) or {}).get(row[m.group(2)])
                 if minutes is None:
                     continue
                 value = self.calendar(cfg).add(now(), int(minutes))
@@ -165,7 +173,8 @@ class Engine:
                                 before={target: self._j(row[target])},
                                 after={target: self._j(value), "rule": rule.get("name")})
                     effects.rules.append(rule.get("name", "rule"))
-                    if self.timed(entity) and target == "due_by":
+                    clock = self.spec.clocks.get(entity)
+                    if clock and target == clock.field:
                         self.schedule(conn, entity, rid, cfg, effects)
                     self.after_change(conn, entity, rid, {target}, effects=effects, depth=depth + 1)
         return effects
@@ -208,7 +217,7 @@ class Engine:
                           effects: Effects, depth: int) -> None:
         """Raise an approval request for a record over its limit, unless one is live or approved."""
         ra = rule["do"]["request_approval"]
-        if row["status"] in PAUSED_STATES | STOPPED_STATES:
+        if row["status"] in self._idle(entity):
             return
         target = ra["entity"]
         if conn.execute(sql.SQL("SELECT 1 FROM {} WHERE subject_type = %s AND subject_id = %s "
@@ -369,7 +378,7 @@ class Engine:
                     after={"status": m.dst, "move": m.name, **{k: self._j(v) for k, v in values.items()}})
 
         cfg = self.config(conn)
-        if self.timed(entity):
+        if entity in self.spec.clocks:
             self._clock(conn, entity, rid, m.src, m.dst, cfg, effects)
         self._deadlines(conn, entity, rid, m.dst, cfg, effects)
         if values:
@@ -379,31 +388,35 @@ class Engine:
         self._cost_rules(conn, entity, rid, cfg, effects, depth)
         return self._row(conn, entity, rid)
 
-    # -- due-by clock and timers -----------------------------------------
+    # -- clocks and timers ------------------------------------------------
 
     def _clock(self, conn, entity: str, rid, src: str, dst: str, cfg: dict, effects: Effects) -> None:
-        cal = self.calendar(cfg)
-        if dst in PAUSED_STATES:
+        clock, cal = self.spec.clocks[entity], self.calendar(cfg)
+        if src in clock.paused and dst in clock.paused:
+            return   # still paused: keep the time left from when it first paused
+        if dst in clock.paused:
             row = self._row(conn, entity, rid)
-            left = cal.between(now(), row["due_by"]) if row["due_by"] else 0
+            left = cal.between(now(), row[clock.field]) if row[clock.field] else 0
             conn.execute(
                 "INSERT INTO sla_pauses (entity, entity_id, remaining_minutes) VALUES (%s, %s, %s) "
                 "ON CONFLICT (entity, entity_id) DO UPDATE SET remaining_minutes = EXCLUDED.remaining_minutes, "
                 "paused_at = now()", (entity, rid, left))
             self.cancel_timers(conn, entity, rid, effects, "paused")
-        elif src in PAUSED_STATES:
+        elif src in clock.paused:
             p = conn.execute("DELETE FROM sla_pauses WHERE entity = %s AND entity_id = %s RETURNING remaining_minutes",
                              (entity, rid)).fetchone()
             if p is not None:
                 row = self._row(conn, entity, rid)
                 due = cal.add(now(), p["remaining_minutes"])
-                self._system_set(conn, entity, rid, {"due_by": due})
+                self._system_set(conn, entity, rid, {clock.field: due})
                 self._audit(conn, "system", "clock.resumed", entity, rid,
-                            before={"due_by": self._j(row["due_by"])},
-                            after={"due_by": self._j(due), "working_minutes_left": p["remaining_minutes"]})
+                            before={clock.field: self._j(row[clock.field])},
+                            after={clock.field: self._j(due), "working_minutes_left": p["remaining_minutes"]})
             self.schedule(conn, entity, rid, cfg, effects)
-        elif dst in STOPPED_STATES:
+        elif dst in clock.stopped:
             self.cancel_timers(conn, entity, rid, effects, "stopped")
+        elif src in clock.stopped:   # reopened
+            self.schedule(conn, entity, rid, cfg, effects)
 
     def _deadlines(self, conn, entity: str, rid, state: str, cfg: dict, effects: Effects) -> None:
         """Replace a record's deadline timers with those for the state it is now in."""
@@ -417,7 +430,7 @@ class Engine:
             if d.get("escalate"):
                 plan.append(("escalate", d["escalate"], d["then"]))
             for step, role, setting in plan:
-                at = cal.add(start, int(cfg.get(setting, 480)))
+                at = cal.add(start, self._minutes(cfg, setting))
                 conn.execute("INSERT INTO timers (entity, entity_id, kind, due_at) VALUES (%s, %s, %s, %s)",
                              (entity, rid, f"deadline:{state}:{step}:{role}", at))
                 n += 1
@@ -425,28 +438,27 @@ class Engine:
             effects.timers.append(f"scheduled {n} deadline")
 
     def cancel_timers(self, conn, entity: str, rid, effects: Effects, why: str) -> None:
+        """Cancel a record's clock timers; its deadlines are cancelled by _deadlines."""
         n = conn.execute("UPDATE timers SET cancelled = true WHERE entity = %s AND entity_id = %s "
-                         "AND done_at IS NULL AND NOT cancelled", (entity, rid)).rowcount
+                         "AND kind NOT LIKE 'deadline:%%' AND done_at IS NULL AND NOT cancelled", (entity, rid)).rowcount
         if n:
             effects.timers.append(f"cancelled {n} ({why})")
 
     def schedule(self, conn, entity: str, rid, cfg: dict, effects: Effects) -> None:
-        """Replace a record's pending timers with ones for its current due-by."""
+        """Replace a record's pending clock timers with ones for its clock's current time."""
+        clock = self.spec.clocks[entity]
         row = self._row(conn, entity, rid)
         self.cancel_timers(conn, entity, rid, Effects(), "rescheduled")
-        if row["due_by"] is None or row["status"] in PAUSED_STATES | STOPPED_STATES:
+        due = row[clock.field]
+        if due is None or row["status"] in clock.idle:
             return
         cal = self.calendar(cfg)
-        due = row["due_by"]
-        plan = [
-            ("remind_technician", cal.subtract(due, int(cfg.get("remind_before_minutes", 60)))),
-            ("overdue_dispatcher", due),
-            ("escalate_manager", cal.add(due, int(cfg.get("escalate_manager_after_minutes", 240)))),
-        ]
-        for kind, at in plan:
+        for t in clock.timers:
+            at = (cal.subtract(due, self._minutes(cfg, t.before)) if t.before
+                  else cal.add(due, self._minutes(cfg, t.after)) if t.after else due)
             conn.execute("INSERT INTO timers (entity, entity_id, kind, due_at) VALUES (%s, %s, %s, %s)",
-                         (entity, rid, kind, at))
-        effects.timers.append(f"scheduled {len(plan)}")
+                         (entity, rid, t.name, at))
+        effects.timers.append(f"scheduled {len(clock.timers)}")
 
     def run_due_timers(self, conn, at: dt.datetime | None = None) -> list[str]:
         """Fire every timer due by `at`. Safe to run from several schedulers at once."""
@@ -469,22 +481,19 @@ class Engine:
                     fired.append(f"{t['kind']} {row.get('number')}")
                 conn.execute("UPDATE timers SET done_at = now() WHERE id = %s", (t["id"],))
                 continue
-            if row is not None and row["status"] not in PAUSED_STATES | STOPPED_STATES:
-                label = self._label(row)
-                due = row["due_by"].isoformat(timespec="minutes") if row.get("due_by") else "?"
-                if t["kind"] == "remind_technician":
-                    tech = conn.execute("SELECT \"user\" FROM technician WHERE id = %s",
-                                        (row["technician"],)).fetchone() if row.get("technician") else None
-                    if tech:
-                        self.notify(conn, entity, f"{label} is due by {due}", user=tech["user"], rid=row["id"],
-                                    as_role="technician")
-                elif t["kind"] == "overdue_dispatcher":
-                    self.notify(conn, entity, f"{label} is past its due-by ({due})", role="dispatcher", rid=row["id"])
-                elif t["kind"] == "escalate_manager":
-                    self.notify(conn, entity, f"{label} is still open past its due-by ({due})", role="manager",
-                                rid=row["id"])
+            clock = self.spec.clocks.get(entity)
+            timer = next((c for c in clock.timers if c.name == t["kind"]), None) if clock else None
+            if row is not None and timer is not None and row["status"] not in clock.idle:
+                due = row[clock.field].isoformat(timespec="minutes") if row[clock.field] else "?"
+                message = f"{self._label(row)} {timer.says.replace('{due}', due)}"
+                if timer.person is None:
+                    self.notify(conn, entity, message, role=timer.role, rid=row["id"])
+                else:
+                    user = self._person(conn, entity, row, timer.person)
+                    if user:
+                        self.notify(conn, entity, message, user=user, rid=row["id"], as_role=timer.role)
                 self._audit(conn, "system", "timer.fired", entity, t["entity_id"], after={"kind": t["kind"]})
-                fired.append(f"{t['kind']} {row['number']}")
+                fired.append(f"{t['kind']} {row.get('number')}")
             conn.execute("UPDATE timers SET done_at = now() WHERE id = %s", (t["id"],))
         return fired
 

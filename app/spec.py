@@ -32,6 +32,8 @@ READ_SCOPES = {"all"}
 MINE = "mine."   # read scope mine.<field>: records whose <field> is the caller (see person_user_field)
 ROLE_KEYS = {"read", "create", "update", "move"}
 NAME = r"^[a-z][a-z0-9_]{0,40}$"
+# What a rule may set a field to: now plus a duration setting's value for that field's choice.
+TIME_FROM_NOW = re.compile(r"^now \+ (\w+)\((\w+)\)$")
 
 
 class SpecError(Exception):
@@ -112,6 +114,32 @@ class Setting:
     partial: bool = False
 
 
+@dataclass(frozen=True)
+class ClockTimer:
+    """One message about a clock: `before` or `after` (duration settings) its time, or at it."""
+    name: str                     # stored as the timer's kind
+    role: str                     # who is told, and whose screen the email links to
+    says: str                     # follows the record's label; {due} is the clock's time
+    before: str | None = None
+    after: str | None = None
+    person: str | None = None     # tell only the person in this field, not the whole role
+
+
+@dataclass(frozen=True)
+class Clock:
+    """A time a record must be finished by, held in `field` and set by a rule. In the paused
+    states the working time left is kept; in the stopped states the clock no longer matters."""
+    entity: str
+    field: str
+    paused: frozenset[str]
+    stopped: frozenset[str]
+    timers: tuple[ClockTimer, ...]
+
+    @property
+    def idle(self) -> frozenset[str]:
+        return self.paused | self.stopped
+
+
 @dataclass
 class Spec:
     template: str
@@ -127,6 +155,7 @@ class Spec:
     #                                escalate: role, then: setting}], times in working minutes
     deadlines: list[dict] = field(default_factory=list)
     settings: dict[str, Setting] = field(default_factory=dict)
+    clocks: dict[str, Clock] = field(default_factory=dict)     # entity -> its clock
     # Totals over child records: {entity: {name: [{from, multiply: [fields], hours_between?: [a, b]}]}}.
     # A cost rule on an entity uses its `cost` rollup.
     rollups: dict[str, dict[str, list[dict]]] = field(default_factory=dict)
@@ -183,11 +212,12 @@ def _combine(raws: list[dict], problems: list[str]) -> dict:
     if len(raws) == 1:
         raw = dict(raws[0])
         raw["workflows"] = [raw["workflow"]] if raw.get("workflow") else []
+        raw["clocks"] = [raw["clock"]] if raw.get("clock") else []
         _default_rule_entity(raw)
         return raw
     out: dict = {"template": "+".join(str(r.get("template", "")) for r in raws),
                  "version": "+".join(str(r.get("version", "")) for r in raws),
-                 "entities": {}, "workflows": [], "rules": [], "roles": {}, "events": [], "forms": {}}
+                 "entities": {}, "workflows": [], "clocks": [], "rules": [], "roles": {}, "events": [], "forms": {}}
     for raw in raws:
         for key in ("template", "version", "entities"):
             if key not in raw:
@@ -208,6 +238,8 @@ def _combine(raws: list[dict], problems: list[str]) -> dict:
                 out[key][name] = value
         if raw.get("workflow"):
             out["workflows"].append(raw["workflow"])
+        if raw.get("clock"):
+            out["clocks"].append(raw["clock"])
         if raw.get("stand_ins"):
             if out.get("stand_ins"):
                 problems.append("stand_ins is defined in two templates")
@@ -317,7 +349,33 @@ def _build(raw: dict, problems: list[str]) -> Spec:
         deadlines=list(raw.get("deadlines") or []),
         settings=_build_settings(raw.get("settings"), problems),
         rollups=dict(raw.get("rollups") or {}),
+        clocks=_build_clocks(raw.get("clocks") or [], problems),
     )
+
+
+CLOCK_KEYS = {"entity", "field", "paused", "stopped", "timers"}
+CLOCK_TIMER_KEYS = {"name", "role", "says", "before", "after", "person"}
+
+
+def _build_clocks(raws: list, problems: list[str]) -> dict[str, Clock]:
+    out: dict[str, Clock] = {}
+    for c in raws:
+        if not isinstance(c, dict) or set(c) - CLOCK_KEYS or not {"entity", "field"} <= set(c) \
+                or any(not isinstance(c.get(k) or [], list) for k in ("paused", "stopped", "timers")):
+            problems.append("clock: takes entity and field, and optionally lists of paused, stopped and timers")
+            continue
+        timers = []
+        for i, t in enumerate(c.get("timers") or []):
+            if not isinstance(t, dict) or set(t) - CLOCK_TIMER_KEYS or not {"name", "role", "says"} <= set(t):
+                problems.append(f"clock timer {i + 1}: takes name, role and says, and optionally "
+                                "before or after, and person")
+                continue
+            timers.append(ClockTimer(**t))
+        if c["entity"] in out:
+            problems.append(f"entity '{c['entity']}' has two clocks")
+        out[c["entity"]] = Clock(c["entity"], c["field"], frozenset(c.get("paused") or ()),
+                                 frozenset(c.get("stopped") or ()), tuple(timers))
+    return out
 
 
 def _build_settings(d, problems: list[str]) -> dict[str, Setting]:
@@ -355,6 +413,7 @@ def _check(spec: Spec, problems: list[str]) -> None:
     _check_settings(spec, problems)
     _check_rollups(spec, problems)
     _check_deadlines(spec, problems)
+    _check_clocks(spec, problems)
     _check_workflow(spec, problems)
     _check_roles(spec, problems)
     _check_rules(spec, problems)
@@ -558,6 +617,37 @@ def _check_deadlines(spec: Spec, problems: list[str]) -> None:
                 _uses_setting(spec, label, d[key], "duration", problems)
 
 
+def _check_clocks(spec: Spec, problems: list[str]) -> None:
+    for c in spec.clocks.values():
+        wf, fields = spec.workflows.get(c.entity), spec.entities.get(c.entity)
+        if wf is None or fields is None:
+            problems.append(f"clock: '{c.entity}' has no workflow")
+            continue
+        label = f"clock on {c.entity}"
+        if c.field not in fields or fields[c.field].type != "datetime":
+            problems.append(f"{label}: '{c.field}' is not a datetime field")
+        for s in sorted(c.idle - set(wf.states)):
+            problems.append(f"{label}: unknown state '{s}'")
+        for s in sorted(c.paused & c.stopped):
+            problems.append(f"{label}: state '{s}' is both paused and stopped")
+        names = [t.name for t in c.timers]
+        for t in c.timers:
+            where = f"{label}, timer '{t.name}'"
+            if not re.match(NAME, str(t.name)):
+                problems.append(f"{where}: the name must be lowercase letters, digits and _")
+            if names.count(t.name) > 1:
+                problems.append(f"{where}: the name is used twice")
+            if t.role not in spec.roles:
+                problems.append(f"{where}: unknown role '{t.role}'")
+            if t.before is not None and t.after is not None:
+                problems.append(f"{where}: takes before or after, not both")
+            for key in (t.before, t.after):
+                if key is not None:
+                    _uses_setting(spec, where, key, "duration", problems)
+            if t.person is not None and mine_target(spec, c.entity, t.person) is None:
+                problems.append(f"{where}: '{t.person}' holds neither a sign-in nor a person record")
+
+
 def _check_workflow(spec: Spec, problems: list[str]) -> None:
     names = [m.name for wf in spec.workflows.values() for m in wf.moves]
     for n in dict.fromkeys(n for n in names if names.count(n) > 1):
@@ -719,12 +809,15 @@ def _check_rules(spec: Spec, problems: list[str]) -> None:
             problems.append(f"{label}: sets unknown field '{target}'")
             continue
         if do.get("set") is not None:
-            import re as _re
-            m = _re.match(r"^now \+ sla_hours\((\w+)\)$", str(do.get("to", "")))
+            m = TIME_FROM_NOW.match(str(do.get("to", "")))
             if not m:
-                problems.append(f"{label}: 'to' must be an expression the engine knows, e.g. now + sla_hours(priority)")
-            elif m.group(1) not in fields:
-                problems.append(f"{label}: sla_hours() names unknown field '{m.group(1)}'")
+                problems.append(f"{label}: 'to' must be an expression the engine knows: now + setting(field)")
+            else:
+                s = spec.settings.get(m.group(1))
+                if s is None or s.type != "duration" or s.per != f"{entity}.{m.group(2)}":
+                    problems.append(f"{label}: '{m.group(1)}' is not a duration setting per {entity}.{m.group(2)}")
+                if fields[target].type != "datetime":
+                    problems.append(f"{label}: '{target}' is set to a time but is not a datetime field")
         if "cost" in when and set(when["cost"]) != {"over"}:
             problems.append(f"{label}: a cost condition takes only 'over'")
         elif "cost" in when:

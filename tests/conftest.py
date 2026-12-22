@@ -13,8 +13,8 @@ from pathlib import Path
 import httpx
 import pytest
 
-from app.config import settings
-from app.main import ROLES
+from kernel.config import settings
+from kernel.main import ROLES
 
 ROOT = Path(__file__).resolve().parent.parent
 CREDS = ROOT / ".dev-credentials.json"
@@ -39,8 +39,8 @@ def _empty_records(slug: str) -> None:
     import psycopg
     from psycopg import sql
 
-    from app.main import SPEC
-    from app.tenancy import tenant_by_slug
+    from kernel.main import SPEC
+    from kernel.tenancy import tenant_by_slug
 
     t = tenant_by_slug(slug)
     tables = [*SPEC.entities, "timers", "notifications", "email_outbox", "sla_pauses"]

@@ -1,5 +1,5 @@
 # Approvals template spec. Only your team edits this file.
-# Loads together with work_orders.yaml: Work orders raises a request here when a job
+# Loads together with Work orders: Work orders raises a request here when a job
 # goes over its cost limit, and a rejection puts the job on hold.
 template: approvals
 title: Approvals

@@ -134,7 +134,7 @@ roles:
   technician: { read: [mine.technician, site, asset, technician], create: [part_used, time_entry, attachment], move: [start, hold, resume, complete] }
   manager: { read: [all], create: [site, asset, technician], update: [site, asset, technician], move: [close] }
 
-# Reports, computed by the functions of the same names in work_orders/reports.py. A column has a
+# Reports, computed by the functions of the same names in reports.py beside this file. A column has a
 # type, or names a field to be shown like.
 reports:
   overdue:

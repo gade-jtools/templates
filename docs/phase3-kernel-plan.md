@@ -1,6 +1,6 @@
 # Phase 3: pull the shared kernel out of the two templates
 
-Status: steps 1 to 8 done (2026-12-21); no mentions left. Written against commit 8508208 (109 tests).
+Status: steps 1 to 9 done (2026-12-21); no mentions left. Written against commit 8508208 (109 tests).
 
 ## Goal
 
@@ -64,16 +64,17 @@ Each step keeps every test passing and is its own commit.
    request's `title` and `details` wording. Removed the last 4 mentions in `engine.py`.
 8. **Report extension point (done).** A template can ship Python reports. The spec's
    `reports:` names each one and its columns; the function of the same name in
-   `templates/<template>/reports.py` returns the rows. The kernel (`app/reports.py`) runs it in
+   `templates/<template>/reports.py` returns the rows. The kernel (`kernel/reports.py`) runs it in
    a read-only transaction on the caller's tenant, and `{entity}` in its SQL stands for the
    records the caller may read. A table named without braces is not limited: report code is
    trusted, like the specs. This is the first tier 2 extension point from the customization tiers.
    Files: any record's file field can be filled in on a form and downloaded at
    `/api/<record>/<id>/<field>`, and the sign-off screen says in the spec where its signature
    goes (`signature:`). Removed the last 30 mentions.
-9. **Packages.** `app/` becomes `kernel/`. Each template becomes a folder with its YAML and
-   any extensions: `templates/work_orders/`, `templates/approvals/`. The Dockerfile, scripts
-   and READMEs follow. Before the move, in its own commit (done): the template wording the
+9. **Packages (done).** `app/` is now `kernel/`, started as `kernel.main:app`. Each template is a
+   folder with its `template.yaml` and any extensions: `templates/work_orders/`,
+   `templates/approvals/`. `templates/load.yaml` lists the ones the app loads, so adding a
+   template needs no kernel change. The Dockerfile, scripts and READMEs followed. Before the move, in its own commit (done): the template wording the
    boundary test cannot see went into the specs too, as `says`, `note`, `texts` and `title`,
    each with a neutral default.
 10. **Proof.** Add a small third template as YAML alone, such as a visitor log with a

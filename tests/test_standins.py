@@ -5,8 +5,8 @@ import pytest
 import yaml
 from fastapi.testclient import TestClient
 
-from app import spec
-from app.main import SPEC, app
+from kernel import spec
+from kernel.main import SPEC, app
 from scripts.run_scheduler import standing_in_today
 from tests.specs import APPROVALS, WORK_ORDERS_PATH
 

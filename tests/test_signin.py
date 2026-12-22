@@ -12,8 +12,8 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.testclient import TestClient
 
-from app.config import settings
-from app.main import app
+from kernel.config import settings
+from kernel.main import app
 
 CREDS = Path(__file__).resolve().parent.parent / ".dev-credentials.json"
 client = TestClient(app)
@@ -60,7 +60,7 @@ def test_signed_in_user_resolves_to_their_tenant():
 
 
 def test_only_roles_the_templates_define_count(monkeypatch):
-    import app.auth as auth
+    import kernel.auth as auth
     _, info = _user("pilot-it")
     token = token_for("pilot-it")
     monkeypatch.setattr(auth, "_KNOWN_ROLES", auth._KNOWN_ROLES - {info["role"]})

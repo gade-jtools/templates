@@ -2,13 +2,13 @@
 import psycopg
 import pytest
 
-from app import reports, spec
-from app.auth import Caller
-from app.main import REPORTS, SPEC
-from app.permissions import Permissions
-from app.tenancy import tenant_by_slug
+from kernel import reports, spec
+from kernel.auth import Caller
+from kernel.main import REPORTS, SPEC
+from kernel.permissions import Permissions
+from kernel.tenancy import tenant_by_slug
 
-from .specs import WORK_ORDERS_PATH
+from .specs import APPROVALS_PATH, WORK_ORDERS_PATH
 from .test_api import as_, world  # noqa: F401  (fixtures)
 from .test_engine import scheduled_job
 from .test_spec import base, refused
@@ -16,7 +16,7 @@ from .test_spec import base, refused
 
 def run_as(world, user: str, role: str, code, columns=("id",)):
     caller = Caller(tenant_by_slug("api-test"), world["uid"](user), user, frozenset({role}))
-    s = spec.load_all([WORK_ORDERS_PATH, WORK_ORDERS_PATH.with_name("approvals.yaml")])
+    s = spec.load_all([WORK_ORDERS_PATH, APPROVALS_PATH])
     s.reports["r"] = {c: "text" for c in columns}
     return reports.run(s, Permissions(s), caller, "r", code)
 
@@ -56,7 +56,7 @@ def test_only_declared_columns_leave_the_report(as_, world):
 
 def test_every_declared_report_needs_code(tmp_path):
     assert set(REPORTS) == set(SPEC.reports) == {"overdue", "cost_per_site"}
-    lonely = tmp_path / "work_orders.yaml"          # no work_orders/reports.py beside it
+    lonely = tmp_path / "template.yaml"          # no reports.py beside it
     with pytest.raises(spec.SpecError, match="has no function"):
         reports.load(SPEC, [lonely])
 

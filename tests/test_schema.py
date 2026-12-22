@@ -9,11 +9,11 @@ from psycopg import sql
 from psycopg.rows import dict_row
 
 from tests.specs import APPROVALS_PATH, WORK_ORDERS_PATH, both  # noqa: F401
-from app import schema, spec
-from app.config import settings
+from kernel import schema, spec
+from kernel.config import settings
 
 ROOT = Path(__file__).resolve().parent.parent
-WORK_ORDERS = (ROOT / "templates/work_orders.yaml").read_text()
+WORK_ORDERS = (ROOT / "templates/work_orders/template.yaml").read_text()
 
 
 @pytest.fixture

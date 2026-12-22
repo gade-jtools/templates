@@ -2,7 +2,7 @@
 
     python -m scripts.apply_spec pilot-it --dry-run     # the app's specs (work orders and approvals)
     python -m scripts.apply_spec pilot-it
-    python -m scripts.apply_spec pilot-it templates/work_orders.yaml templates/approvals.yaml
+    python -m scripts.apply_spec pilot-it templates/work_orders/template.yaml templates/approvals/template.yaml
 
 Every template the app loads must be applied together: a table not in the specs
 is refused, since dropping it would lose its data.
@@ -13,9 +13,9 @@ import sys
 import psycopg
 from psycopg.rows import dict_row
 
-from app import schema, spec
-from app.config import settings
-from app.tenancy import tenant_by_slug
+from kernel import schema, spec
+from kernel.config import settings
+from kernel.tenancy import tenant_by_slug
 
 
 def main() -> int:
@@ -29,7 +29,7 @@ def main() -> int:
     if t is None:
         ap.error(f"no tenant {args.tenant}")
     try:
-        from app.main import SPEC_PATHS
+        from kernel.main import SPEC_PATHS
         s = spec.load_all(args.spec_paths or SPEC_PATHS)
     except spec.SpecError as e:
         print(e, file=sys.stderr)

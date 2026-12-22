@@ -1,7 +1,7 @@
 """Working-time arithmetic, Monday to Friday 09:00-17:00 UTC."""
 import datetime as dt
 
-from app.worktime import Calendar
+from kernel.worktime import Calendar
 
 CAL = Calendar.from_config({"days": [0, 1, 2, 3, 4], "start": "09:00", "end": "17:00", "tz": "UTC"})
 UTC = dt.timezone.utc

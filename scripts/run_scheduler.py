@@ -16,12 +16,12 @@ import httpx
 import psycopg
 from psycopg.rows import dict_row
 
-from app import spec as spec_mod
-from app.config import settings
-from app.engine import Engine
-from app.main import SPEC
-from app.tenancy import Tenant, platform_conn
-from app.keycloak import keycloak_lookup
+from kernel import spec as spec_mod
+from kernel.config import settings
+from kernel.engine import Engine
+from kernel.main import SPEC
+from kernel.tenancy import Tenant, platform_conn
+from kernel.keycloak import keycloak_lookup
 
 POSTMARK_URL = "https://api.postmarkapp.com/email"
 # Where people open the screens; the first of APP_ORIGINS, as the sign-in setup uses.
@@ -65,7 +65,7 @@ def standing_in_today(conn, role: str | None) -> list[str]:
     if s is None or role != s.role:
         return []
     from psycopg import sql
-    from app.standins import TODAY
+    from kernel.standins import TODAY
     q = sql.SQL("SELECT DISTINCT {by}::text AS u FROM {tbl} WHERE {start} <= {today} AND {until} >= {today}").format(
         by=sql.Identifier(s.by), tbl=sql.Identifier(s.entity), start=sql.Identifier(s.start),
         until=sql.Identifier(s.until), today=TODAY)

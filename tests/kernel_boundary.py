@@ -11,7 +11,7 @@ from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-KERNEL = sorted([*ROOT.glob("app/*.py"), *ROOT.glob("scripts/*.py"), ROOT / "web" / "app.js"])
+KERNEL = sorted([*ROOT.glob("kernel/*.py"), *ROOT.glob("scripts/*.py"), ROOT / "web" / "app.js"])
 
 # Everyday words a kernel may use whatever the templates say.
 GENERIC = {"name", "user", "start", "end", "starts", "ends", "note", "file", "description", "amount",
@@ -22,10 +22,11 @@ GENERIC = {"name", "user", "start", "end", "starts", "ends", "note", "file", "de
 
 
 def template_names() -> set[str]:
-    from app.main import SPEC
+    from kernel.main import SPEC
     fields = Counter(n for e in SPEC.entities.values() for n in e)
     settings = set(SPEC.settings)
-    return (set(SPEC.entities) | {n for n, c in fields.items() if c == 1} | settings) - GENERIC | {"site", "asset"}
+    folders = {p.parent.name for p in ROOT.glob("templates/*/template.yaml")}
+    return (set(SPEC.entities) | folders | {n for n, c in fields.items() if c == 1} | settings) - GENERIC | {"site", "asset"}
 
 
 def _py_text(src: str) -> str:

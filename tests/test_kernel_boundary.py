@@ -26,5 +26,5 @@ def test_the_allowed_list_is_kept_tight():
 def test_the_counter_sees_template_names():
     from .kernel_boundary import template_names
     names = template_names()
-    assert {"work_order", "approval_request", "due_by", "cost_limit"} <= names
+    assert {"work_order", "work_orders", "approval_request", "due_by", "cost_limit"} <= names
     assert not {"name", "user", "working_hours"} & names

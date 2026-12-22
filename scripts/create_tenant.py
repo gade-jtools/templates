@@ -15,10 +15,10 @@ import psycopg
 from botocore.exceptions import ClientError
 from psycopg import sql
 
-from app.config import settings
-from app import storage
-from app.keycloak import keycloak_admin
-from app.tenancy import Tenant, audit, platform_conn, tenant_by_slug
+from kernel.config import settings
+from kernel import storage
+from kernel.keycloak import keycloak_admin
+from kernel.tenancy import Tenant, audit, platform_conn, tenant_by_slug
 
 ROOT = Path(__file__).resolve().parent.parent
 SLUG = re.compile(r"^[a-z][a-z0-9-]{1,40}$")
@@ -80,7 +80,7 @@ def ensure_realm(t: Tenant) -> None:
             },
             f"realm {t.realm}",
         )
-        from app.main import ROLES   # the loaded templates' roles
+        from kernel.main import ROLES   # the loaded templates' roles
         for role in ROLES:
             _create(kc, f"/{t.realm}/roles", {"name": role}, f"role {role}")
         _create(

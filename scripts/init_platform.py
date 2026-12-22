@@ -11,8 +11,8 @@ from pathlib import Path
 import psycopg
 from psycopg import sql
 
-from app.config import settings
-from app.tenancy import platform_conn
+from kernel.config import settings
+from kernel.tenancy import platform_conn
 
 ROOT = Path(__file__).resolve().parent.parent
 KEYCLOAK_DB = "keycloak"

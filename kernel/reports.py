@@ -49,10 +49,10 @@ def load(spec: Spec, paths: Iterable[Path]) -> dict[str, Callable[[Report], list
     """The function for each report the specs declare. One missing stops the app starting."""
     found: dict[str, Callable] = {}
     for path in map(Path, paths):
-        code = path.with_suffix("") / "reports.py"
+        code = path.with_name("reports.py")   # beside its template.yaml
         if not code.exists():
             continue
-        module_spec = importlib.util.spec_from_file_location(f"template_reports_{path.stem}", code)
+        module_spec = importlib.util.spec_from_file_location(f"template_reports_{path.parent.name}", code)
         module = importlib.util.module_from_spec(module_spec)
         module_spec.loader.exec_module(module)
         for name in spec.reports:

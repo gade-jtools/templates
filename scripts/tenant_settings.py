@@ -17,13 +17,13 @@ import sys
 import psycopg
 from psycopg.rows import dict_row
 
-from app import tenant_settings as ts
-from app.config import settings
-from app.tenancy import tenant_by_slug
+from kernel import tenant_settings as ts
+from kernel.config import settings
+from kernel.tenancy import tenant_by_slug
 
 
 def main() -> int:
-    from app.main import SPEC
+    from kernel.main import SPEC
 
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0],
                                  epilog="settings: " + ", ".join(SPEC.settings))

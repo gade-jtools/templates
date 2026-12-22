@@ -10,9 +10,9 @@ import secrets
 import sys
 from pathlib import Path
 
-from app.main import ROLES
-from app.tenancy import tenant_by_slug
-from app.keycloak import keycloak_admin
+from kernel.main import ROLES
+from kernel.tenancy import tenant_by_slug
+from kernel.keycloak import keycloak_admin
 
 CREDS = Path(__file__).resolve().parent.parent / ".dev-credentials.json"
 

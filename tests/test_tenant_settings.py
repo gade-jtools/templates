@@ -2,9 +2,9 @@ import pytest
 
 import yaml
 
-from app import spec as spec_mod
-from app import tenant_settings as ts
-from app.main import SPEC
+from kernel import spec as spec_mod
+from kernel import tenant_settings as ts
+from kernel.main import SPEC
 
 from .specs import WORK_ORDERS_PATH, both
 
@@ -126,8 +126,8 @@ def test_a_setting_declared_twice_is_refused():
 def test_write_is_audited(api_tenant):
     import psycopg
     from psycopg.rows import dict_row
-    from app.config import settings
-    from app.tenancy import tenant_by_slug
+    from kernel.config import settings
+    from kernel.tenancy import tenant_by_slug
 
     t = tenant_by_slug("api-test")
     with psycopg.connect(settings.dsn(t.db_name), row_factory=dict_row) as conn:
@@ -143,9 +143,9 @@ def test_write_is_audited(api_tenant):
 def test_applying_the_spec_adds_missing_settings_only(api_tenant):
     import psycopg
     from psycopg.rows import dict_row
-    from app import schema
-    from app.config import settings
-    from app.tenancy import tenant_by_slug
+    from kernel import schema
+    from kernel.config import settings
+    from kernel.tenancy import tenant_by_slug
 
     t = tenant_by_slug("api-test")
     with psycopg.connect(settings.dsn(t.db_name), row_factory=dict_row) as conn:

@@ -5,8 +5,8 @@ import yaml
 from fastapi.testclient import TestClient
 
 from tests.specs import APPROVALS_PATH, WORK_ORDERS_PATH, both  # noqa: F401
-from app import spec
-from app.main import app
+from kernel import spec
+from kernel.main import app
 
 from .test_api import as_, new_job, world  # noqa: F401  (fixtures)
 from .test_spec import base, refused

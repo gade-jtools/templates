@@ -7,8 +7,8 @@ import pytest
 from fastapi.testclient import TestClient
 from psycopg.rows import dict_row
 
-from app.config import settings
-from app.main import app
+from kernel.config import settings
+from kernel.main import app
 
 from .conftest import API_TENANT
 

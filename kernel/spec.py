@@ -181,7 +181,7 @@ class Spec:
     # Totals over child records: {entity: {name: [{from, multiply: [fields], hours_between?: [a, b]}]}}.
     # A cost rule on an entity uses its `cost` rollup.
     rollups: dict[str, dict[str, list[dict]]] = field(default_factory=dict)
-    # Reports the templates ship as code (app/reports.py): {name: {column: a type in REPORT_TYPES,
+    # Reports the templates ship as code (kernel/reports.py): {name: {column: a type in REPORT_TYPES,
     # or entity.field to show it like that field}}
     reports: dict[str, dict[str, str]] = field(default_factory=dict)
     title: str = ""                    # what the screens call the app: the first loaded template's title

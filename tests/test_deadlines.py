@@ -2,9 +2,9 @@
 
 from fastapi.testclient import TestClient
 
-from app.engine import Engine
-from app.main import SPEC, app
-from app.tenancy import tenant_by_slug
+from kernel.engine import Engine
+from kernel.main import SPEC, app
+from kernel.tenancy import tenant_by_slug
 from scripts import run_scheduler
 
 from .test_api import as_, world  # noqa: F401  (fixtures)

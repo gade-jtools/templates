@@ -9,15 +9,15 @@ Design: the "Work orders pilot: engineering spec" doc and the "Business app temp
 Done so far:
 
 1. Tenant setup and Keycloak sign-in.
-2. The spec loader and its checks; tables created from `templates/work_orders.yaml`.
-3. The internal API, generated from the spec, with permission checks and the audit log (`app/api.py`).
-4. The workflow engine: moves and their checks, rules, the due-by clock and timers (`app/engine.py`).
+2. The spec loader and its checks; tables created from `templates/work_orders/template.yaml`.
+3. The internal API, generated from the spec, with permission checks and the audit log (`kernel/api.py`).
+4. The workflow engine: moves and their checks, rules, the due-by clock and timers (`kernel/engine.py`).
 5. The screens: seven screens declared under `forms` in the spec and drawn by `web/app.js`.
-6. CSV import (dry run first, all or nothing) and export (`app/csv_io.py`).
+6. CSV import (dry run first, all or nothing) and export (`kernel/csv_io.py`).
 7. Reports: declared under `reports` in the spec, computed by the template's own Python
-   (`templates/work_orders/reports.py`), read-only and limited to what the caller may read (`app/reports.py`).
+   (`templates/work_orders/reports.py`), read-only and limited to what the caller may read (`kernel/reports.py`).
 
-Phase 2, started: `templates/approvals.yaml`, loaded together with Work orders (both must be applied together).
+Phase 2, started: `templates/approvals/template.yaml`, loaded together with Work orders (both must be applied together).
 
 - Spend requests go through at most two levels: an approver decides alone up to the tenant's
   `approval_level1_limit`, above it sends the request on to a manager. Nobody decides their own request.
@@ -55,14 +55,14 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 
 .venv/bin/python -m scripts.apply_spec pilot-it --dry-run   # both specs; then without --dry-run
 
-.venv/bin/uvicorn app.main:app --port 8010 --reload   # screens at http://localhost:8010/?tenant=pilot-it
+.venv/bin/uvicorn kernel.main:app --port 8010 --reload   # screens at http://localhost:8010/?tenant=pilot-it
 .venv/bin/python -m scripts.run_scheduler  # fires due timers every minute; emails via Postmark when
                                            # POSTMARK_SERVER_TOKEN and MAIL_FROM are set
 .venv/bin/python -m pytest tests           # sign-in tests need tenants pilot-it and other-co with a user each;
                                            # API tests make their own tenant, api-test
 ```
 
-Local stand-ins for AWS: Postgres for RDS, S3Mock for S3. Settings come from environment variables (see `app/config.py`).
+Local stand-ins for AWS: Postgres for RDS, S3Mock for S3. Settings come from environment variables (see `kernel/config.py`).
 
 ## How a tenant is laid out
 

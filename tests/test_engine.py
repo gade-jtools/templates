@@ -5,9 +5,9 @@ import psycopg
 from fastapi.testclient import TestClient
 from psycopg.rows import dict_row
 
-from app.config import settings
-from app.engine import Engine
-from app.main import SPEC, app
+from kernel.config import settings
+from kernel.engine import Engine
+from kernel.main import SPEC, app
 
 from .test_api import as_, new_job, world  # noqa: F401  (fixtures)
 

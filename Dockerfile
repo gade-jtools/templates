@@ -7,7 +7,7 @@ WORKDIR /srv
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY app app
+COPY kernel kernel
 COPY db db
 COPY scripts scripts
 COPY templates templates
@@ -18,4 +18,4 @@ USER appuser
 
 EXPOSE 8010
 # TLS ends at the load balancer; trust its forwarded headers.
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8010", "--proxy-headers", "--forwarded-allow-ips", "*"]
+CMD ["uvicorn", "kernel.main:app", "--host", "0.0.0.0", "--port", "8010", "--proxy-headers", "--forwarded-allow-ips", "*"]

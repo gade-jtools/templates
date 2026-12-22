@@ -18,10 +18,10 @@ from pathlib import Path
 import psycopg
 from psycopg.rows import dict_row
 
-from app import csv_io, spec as spec_mod, storage
-from app.config import settings
-from app.main import SPEC
-from app.tenancy import tenant_by_slug
+from kernel import csv_io, spec as spec_mod, storage
+from kernel.config import settings
+from kernel.main import SPEC
+from kernel.tenancy import tenant_by_slug
 
 
 def main() -> int:

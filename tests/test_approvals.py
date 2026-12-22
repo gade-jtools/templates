@@ -5,9 +5,9 @@ import pytest
 import yaml
 from fastapi.testclient import TestClient
 
-from app import spec
-from app.engine import Engine
-from app.main import SPEC, app
+from kernel import spec
+from kernel.engine import Engine
+from kernel.main import SPEC, app
 from tests.specs import APPROVALS, WORK_ORDERS_PATH
 
 from .test_api import as_, new_job, world  # noqa: F401  (fixtures)

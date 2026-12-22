@@ -7,8 +7,8 @@ import psycopg
 from fastapi.testclient import TestClient
 from psycopg.rows import dict_row
 
-from app.config import settings
-from app.main import app
+from kernel.config import settings
+from kernel.main import app
 
 from .test_api import as_, world  # noqa: F401  (fixtures)
 

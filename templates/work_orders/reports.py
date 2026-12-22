@@ -1,6 +1,6 @@
 """Work orders' manager reports: one function per report in the spec's `reports:`.
 
-{work_order}, {site} and so on stand for the records the caller may read (app/reports.py).
+{work_order}, {site} and so on stand for the records the caller may read (kernel/reports.py).
 """
 
 

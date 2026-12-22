@@ -1,7 +1,8 @@
-"""Business app templates API: Work orders and Approvals, loaded together from their specs."""
+"""The API and screens for the templates named in templates/load.yaml, loaded together from their specs."""
 import os
 from pathlib import Path
 
+import yaml
 from fastapi import FastAPI
 
 from . import reports as reports_mod
@@ -11,9 +12,9 @@ from .screens_api import build_screens_router
 from .auth import Caller, CallerDep, use_roles
 
 TEMPLATES = Path(__file__).resolve().parent.parent / "templates"
-# Comma-separated in SPEC_PATHS to load others; all are combined and checked as one.
+# Comma-separated spec files in SPEC_PATHS load others; all are combined and checked as one.
 SPEC_PATHS = [Path(p) for p in os.getenv("SPEC_PATHS", "").split(",") if p] or [
-    TEMPLATES / "work_orders.yaml", TEMPLATES / "approvals.yaml"]
+    TEMPLATES / name / "template.yaml" for name in yaml.safe_load((TEMPLATES / "load.yaml").read_text())["load"]]
 
 # Read and check the specs at start-up: a spec that fails its checks stops the app starting.
 SPEC = spec_mod.load_all(SPEC_PATHS)

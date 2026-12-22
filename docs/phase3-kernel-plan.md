@@ -1,6 +1,6 @@
 # Phase 3: pull the shared kernel out of the two templates
 
-Status: plan, not started. Written 2026-12-21 against commit 8508208 (109 tests).
+Status: step 1 done (2026-12-21). Written against commit 8508208 (109 tests).
 
 ## Goal
 
@@ -24,17 +24,20 @@ kernel to Work orders or Approvals:
 | 6 | `config.py` | the five role names | the union of the specs' roles |
 | 7 | `tenant_settings.py`, `db/tenant.sql` | settings and their defaults (cost limit, due-by times, approval limits) | a spec `settings` section with types and defaults; one generic `--set key=value` |
 | 8 | `web/app.js` | due-by highlighting, the work-order report table, the technician default | read from the spec (clock field, report columns, person records) |
+| 9 | `screens_api.py`, `web/app.js` | file download and the sign-off screen go through the `attachment` record | a kernel "file" field type, so any record can hold files and signatures |
 
 ## Steps
 
 Each step keeps every test passing and is its own commit.
 
-1. **Boundary test.** A test fails if kernel code names a template's entity, field or
-   setting. It starts with today's ~40 places as an allow-list, and each step below
-   removes entries from it.
+1. **Boundary test (done).** `tests/test_kernel_boundary.py` fails if kernel code names a
+   template's record, field or setting more often than its allow-list says, or less
+   often without the list being lowered. Comments and docstrings don't count. First
+   measurement: 102 mentions in 9 files, half of them in `engine.py` and the two
+   settings files. Each step below shrinks the list.
 2. **Settings in the spec.** Templates declare their settings (type, default,
    description). Tenant creation writes the defaults, and the settings script accepts
-   any declared setting. Removes item 7.
+   any declared setting. Removes item 7 (about 30 mentions).
 3. **Roles from the specs.** Removes item 6.
 4. **Person records.** `technician` becomes the first person record. Scopes such as
    `own_records` and the "only yourself" rule use whichever entity the spec names.
@@ -47,6 +50,8 @@ Each step keeps every test passing and is its own commit.
    inside the tenant's transaction, with the caller's permissions. The two manager reports
    move into `templates/work_orders/`. Removes item 5 and the rest of 8. This is the first
    tier 2 extension point from the customization tiers.
+   Files (item 9) become a field type in the same step, since the sign-off screen and the
+   reports share the screens code.
 9. **Packages.** `app/` becomes `kernel/`. Each template becomes a folder with its YAML and
    any extensions: `templates/work_orders/`, `templates/approvals/`. The Dockerfile, scripts
    and READMEs follow. The allow-list is now empty.

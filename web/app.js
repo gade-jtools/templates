@@ -198,7 +198,8 @@ async function screenCreate(form) {
     ev.preventDefault(); err.textContent = "";
     try {
       const r = await api(`/${form.entity}`, { method: "POST", json: readInputs(form.entity, el) });
-      toast(`${labelOf(form.entity, r)} created`); el.reset();
+      const named = labelOf(form.entity, r);
+      toast(named && named !== r.id?.slice(0, 8) ? `${named} created` : `${human(form.entity)} saved`); el.reset();
     } catch (e) { err.textContent = e.message; }
   });
   return [el];
@@ -407,9 +408,9 @@ async function start() {
   } catch (e) { if (e.message !== "signing in") $main.replaceChildren(h("p", { class: "error" }, e.message)); return; }
   document.getElementById("nav").replaceChildren(...Object.entries(SPEC.forms).map(([n, f]) => h("a", { href: `#/${n}`, "data-name": n }, f.title || human(n))));
   const covering = (SPEC.standing_in_for || []).map(s => `standing in for ${s.name} until ${new Date(s.until + "T00:00").toLocaleDateString()}`);
-  document.getElementById("who").replaceChildren(`${SPEC.username} · ${SPEC.tenant}`,
+  document.getElementById("who").replaceChildren(...[`${SPEC.username} · ${SPEC.tenant}`,
     covering.length ? h("span", { class: "quiet" }, ` · ${covering.join("; ")}`) : null,
-    h("button", { type: "button", onclick: logout }, "Sign out"));
+    h("button", { type: "button", onclick: logout }, "Sign out")].filter(Boolean));
   window.addEventListener("hashchange", render);
   render();
 }

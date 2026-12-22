@@ -19,7 +19,7 @@ PNG = (b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08
 def test_each_role_gets_only_its_own_screens(as_, world):
     expect = {
         "requester1": {"request_form", "my_requests", "request_spend", "my_spend_requests"},
-        "approver1": {"approvals", "approval_queue"},
+        "approver1": {"approvals", "approval_queue", "name_stand_in", "stand_ins"},
         "dispatcher1": {"schedule_board"},
         "technician1": {"my_jobs", "signoff"},
         "manager1": {"reports", "level2_queue"},
@@ -34,7 +34,7 @@ def test_each_role_gets_only_its_own_screens(as_, world):
 
 def test_every_screen_is_in_the_specs():
     s = spec.load_all([WORK_ORDERS_PATH, APPROVALS_PATH])
-    assert len(s.forms) == 11            # 7 for work orders, 4 for approvals
+    assert len(s.forms) == 13            # 7 for work orders, 6 for approvals
 
 
 def test_screen_checks_refuse_broken_screens():

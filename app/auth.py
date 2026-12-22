@@ -21,6 +21,8 @@ class Caller:
     user_id: str
     username: str
     roles: frozenset[str]
+    delegated: frozenset[str] = frozenset()   # roles held today only as someone's stand-in
+    standing_in_for: tuple = ()               # ({"user": id, "until": date}, ...) for the screens
 
 
 @lru_cache(maxsize=256)

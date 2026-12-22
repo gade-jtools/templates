@@ -30,6 +30,7 @@ from .config import settings
 from .engine import Engine, MoveRefused
 from .permissions import Permissions, ReadFilter
 from .spec import Field, Spec
+from .standins import caller_dep, own_roles
 
 SYSTEM = ("id", "created_at", "created_by", "updated_at", "updated_by", "version")
 MAX_PAGE = 200
@@ -42,6 +43,7 @@ def build_router(spec: Spec) -> APIRouter:
     router = APIRouter(prefix="/api")
     perms = Permissions(spec)
     engine = Engine(spec)
+    Me = caller_dep(spec)          # the caller, with any role they hold today as a stand-in
 
     # -- helpers ----------------------------------------------------------
 
@@ -161,6 +163,17 @@ def build_router(spec: Spec) -> APIRouter:
             raise HTTPException(422, f"cannot set: {', '.join(sorted(bad))}")
         return fields
 
+    def check_pairs(entity: str, merged: dict) -> None:
+        """Field options that compare two fields: differs_from, not_before."""
+        for f in spec.entities[entity].values():
+            v = merged.get(f.name)
+            if v is None:
+                continue
+            if f.differs_from and v == merged.get(f.differs_from):
+                raise HTTPException(422, f"{entity}.{f.name} cannot be the same as {f.differs_from}")
+            if f.not_before and merged.get(f.not_before) is not None and v < merged[f.not_before]:
+                raise HTTPException(422, f"{entity}.{f.name} cannot be before {f.not_before}")
+
     def get_one(conn, caller: Caller, entity: str, rid: uuid.UUID) -> dict | None:
         flt = perms.read_filter(caller, entity)
         if flt.clause is None:
@@ -197,7 +210,7 @@ def build_router(spec: Spec) -> APIRouter:
     # -- routes -----------------------------------------------------------
 
     @router.get("/{entity}")
-    def list_records(entity: str, request: Request, caller: Caller = CallerDep,
+    def list_records(entity: str, request: Request, caller: Caller = Me,
                      limit: int = Query(50, ge=1, le=MAX_PAGE), cursor: str | None = None) -> dict:
         fields = entity_fields(entity)
         flt = perms.read_filter(caller, entity)
@@ -250,7 +263,7 @@ def build_router(spec: Spec) -> APIRouter:
         return {"items": items, "next_cursor": nxt}
 
     @router.get("/{entity}/{rid}")
-    def read_record(entity: str, rid: str, caller: Caller = CallerDep) -> dict:
+    def read_record(entity: str, rid: str, caller: Caller = Me) -> dict:
         entity_fields(entity)
         with connect(caller) as conn:
             row = get_one(conn, caller, entity, parse_id(rid))
@@ -262,15 +275,21 @@ def build_router(spec: Spec) -> APIRouter:
         return out
 
     @router.post("/{entity}", status_code=201)
-    def create_record(entity: str, caller: Caller = CallerDep, body: dict = Body(...)) -> dict:
+    def create_record(entity: str, caller: Caller = Me, body: dict = Body(...)) -> dict:
         fields = writable(entity, body)
-        if not perms.can(caller, "create", entity):
+        # A role lent to a stand-in does not let them name stand-ins of their own.
+        who = own_roles(caller) if spec.stand_ins and entity == spec.stand_ins.entity else caller
+        if not perms.can(who, "create", entity):
             raise deny(caller, "create", entity, None, f"you may not create {entity}")
         values: dict[str, Any] = {}
         for name, f in fields.items():
             if f.computed or f.type == "auto":
                 continue
-            if name in body:
+            if f.self_:
+                if name in body and body[name] != caller.user_id:
+                    raise HTTPException(422, f"{entity}.{name} is always you")
+                values[name] = caller.user_id
+            elif name in body:
                 values[name] = coerce(entity, f, body[name])
             elif f.type == "ref" and f.to == "user" and f.required:
                 values[name] = caller.user_id          # e.g. requester: whoever creates it
@@ -278,6 +297,7 @@ def build_router(spec: Spec) -> APIRouter:
                 values[name] = SELF_TECHNICIAN         # filled in below: the caller's own technician record
             elif f.required and f.default is None:
                 raise HTTPException(422, f"{entity}.{name} is required")
+        check_pairs(entity, values)
         with connect(caller) as conn:
             for name, v in values.items():
                 if v is SELF_TECHNICIAN:
@@ -306,7 +326,7 @@ def build_router(spec: Spec) -> APIRouter:
         return to_json(created)
 
     @router.patch("/{entity}/{rid}")
-    def update_record(entity: str, rid: str, caller: Caller = CallerDep, body: dict = Body(...)) -> dict:
+    def update_record(entity: str, rid: str, caller: Caller = Me, body: dict = Body(...)) -> dict:
         version = body.pop("version", None)
         fields = writable(entity, body)
         if not isinstance(version, int):
@@ -321,6 +341,10 @@ def build_router(spec: Spec) -> APIRouter:
             if not perms.can(caller, "update", entity):
                 raise deny(caller, "update", entity, rid, f"you may not change {entity}")
             values = {k: coerce(entity, fields[k], v) for k, v in body.items()}
+            for k in values:
+                if fields[k].self_ and str(values[k]) != str(before[k]):
+                    raise HTTPException(422, f"{entity}.{k} cannot be changed")
+            check_pairs(entity, {**before, **values})
             check_refs_readable(conn, caller, entity, values, "update")
             sets = sql.SQL(", ").join(sql.SQL("{} = %s").format(sql.Identifier(k)) for k in values)
             try:
@@ -343,7 +367,7 @@ def build_router(spec: Spec) -> APIRouter:
         return to_json(after)
 
     @router.post("/{entity}/{rid}/moves/{move}")
-    def make_move(entity: str, rid: str, move: str, caller: Caller = CallerDep,
+    def make_move(entity: str, rid: str, move: str, caller: Caller = Me,
                   body: dict = Body(default_factory=dict)) -> dict:
         if entity not in spec.workflows:
             raise HTTPException(404, f"{entity} has no workflow")
@@ -377,7 +401,7 @@ def build_router(spec: Spec) -> APIRouter:
         return out
 
     @router.get("/{entity}/{rid}/history")
-    def history(entity: str, rid: str, caller: Caller = CallerDep) -> dict:
+    def history(entity: str, rid: str, caller: Caller = Me) -> dict:
         entity_fields(entity)
         with connect(caller) as conn:
             if get_one(conn, caller, entity, parse_id(rid)) is None:

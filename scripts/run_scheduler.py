@@ -33,13 +33,31 @@ def tenants() -> list[Tenant]:
             "SELECT slug, name, db_name, realm, storage_prefix FROM tenants ORDER BY slug")]
 
 
-def recipients(t: Tenant, user: str | None, role: str | None) -> list[str]:
+def recipients(t: Tenant, user: str | None, role: str | None, stand_ins: list[str] = ()) -> list[str]:
+    """Emails for one user, or everyone with a role plus anyone standing in for it today."""
     with keycloak_lookup() as kc:
-        if user:
-            r = kc.get(f"/{t.realm}/users/{user}")
+        def email(uid: str) -> list[str]:
+            r = kc.get(f"/{t.realm}/users/{uid}")
             return [r.json()["email"]] if r.status_code == 200 and r.json().get("email") else []
+        if user:
+            return email(user)
         r = kc.get(f"/{t.realm}/roles/{role}/users")
-        return [u["email"] for u in r.json() if u.get("email")] if r.status_code == 200 else []
+        out = [u["email"] for u in r.json() if u.get("email")] if r.status_code == 200 else []
+        for uid in stand_ins:
+            out += [e for e in email(uid) if e not in out]
+        return out
+
+
+def standing_in_today(conn, role: str | None) -> list[str]:
+    s = SPEC.stand_ins
+    if s is None or role != s.role:
+        return []
+    from psycopg import sql
+    from app.standins import TODAY
+    q = sql.SQL("SELECT DISTINCT {by}::text AS u FROM {tbl} WHERE {start} <= {today} AND {until} >= {today}").format(
+        by=sql.Identifier(s.by), tbl=sql.Identifier(s.entity), start=sql.Identifier(s.start),
+        until=sql.Identifier(s.until), today=TODAY)
+    return [r["u"] for r in conn.execute(q)]
 
 
 def send_outbox(conn, t: Tenant, token: str, sender: str) -> int:
@@ -50,7 +68,7 @@ def send_outbox(conn, t: Tenant, token: str, sender: str) -> int:
         "ORDER BY o.id FOR UPDATE OF o SKIP LOCKED LIMIT 50", (MAX_ATTEMPTS,)).fetchall()
     for r in rows:
         try:
-            to = recipients(t, r["to_user"], r["to_role"])
+            to = recipients(t, r["to_user"], r["to_role"], standing_in_today(conn, r["to_role"]))
             if to:
                 resp = httpx.post(POSTMARK_URL, timeout=10, headers={
                     "X-Postmark-Server-Token": token, "Accept": "application/json"},

@@ -21,7 +21,8 @@ from psycopg import sql
 from psycopg.rows import dict_row
 
 from . import csv_io
-from .auth import Caller, CallerDep
+from .auth import Caller, CallerDep  # noqa: F401
+from .standins import caller_dep
 from .config import settings
 from .permissions import Permissions
 from .spec import Spec
@@ -61,13 +62,19 @@ def _names(realm: str, ids: list[str]) -> dict[str, str]:
 def build_screens_router(spec: Spec) -> APIRouter:
     router = APIRouter(prefix="/api")
     perms = Permissions(spec)
+    Me = caller_dep(spec)
 
     def connect(caller: Caller):
         return psycopg.connect(settings.dsn(caller.tenant.db_name), row_factory=dict_row)
 
     @router.get("/_spec")
-    def my_spec(caller: Caller = CallerDep) -> dict:
+    def my_spec(caller: Caller = Me) -> dict:
         forms = {name: f for name, f in spec.forms.items() if f.get("role") in caller.roles}
+        if spec.stand_ins and caller.delegated:
+            # Someone only standing in does not get the screen to name stand-ins.
+            forms = {n: f for n, f in forms.items()
+                     if not (f.get("kind") == "create" and f.get("entity") == spec.stand_ins.entity
+                             and f.get("role") in caller.delegated)}
         entities = {}
         for ename, fields in spec.entities.items():
             if perms.read_filter(caller, ename).clause is None and not perms.can(caller, "create", ename):
@@ -81,13 +88,16 @@ def build_screens_router(spec: Spec) -> APIRouter:
         moves = [{"name": m.name, "entity": m.entity, "label": m.label, "from": m.src, "to": m.dst,
                   "who": m.who, "needs": list(m.needs)}
                  for wf in spec.workflows.values() for m in wf.moves if m.name in perms.moves(caller)]
-        return {"template": spec.template, "version": spec.version, "tenant": caller.tenant.slug,
+        covering = _names(caller.tenant.realm, [s["user"] for s in caller.standing_in_for])
+        return {"standing_in_for": [{"name": covering.get(s["user"], "someone"), "until": s["until"]}
+                                    for s in caller.standing_in_for],
+                "template": spec.template, "version": spec.version, "tenant": caller.tenant.slug,
                 "username": caller.username, "roles": sorted(caller.roles),
                 "forms": forms, "entities": entities, "moves": moves,
                 "workflows": {e: list(wf.states) for e, wf in spec.workflows.items()}}
 
     @router.get("/_people")
-    def people(ids: str, caller: Caller = CallerDep) -> dict:
+    def people(ids: str, caller: Caller = Me) -> dict:
         """Display names for Keycloak user ids in the caller's own tenant, at most 100 at a time."""
         wanted = [i for i in dict.fromkeys(ids.split(",")) if i]
         if len(wanted) > 100:
@@ -99,8 +109,30 @@ def build_screens_router(spec: Spec) -> APIRouter:
                 raise HTTPException(422, f"not a user id: {i}") from None
         return {"names": _names(caller.tenant.realm, wanted)}
 
+    @router.get("/_people/choices")
+    def people_choices(entity: str, field: str, caller: Caller = Me) -> dict:
+        """People to pick for a user field, for someone who may fill that field in: names only, no emails."""
+        f = spec.entities.get(entity, {}).get(field)
+        if f is None or (f.type, f.to) != ("ref", "user") or f.self_:
+            raise HTTPException(404, "no such user field")
+        who = caller
+        if spec.stand_ins and entity == spec.stand_ins.entity:
+            from .standins import own_roles
+            who = own_roles(caller)
+        if not (perms.can(who, "create", entity) or perms.can(who, "update", entity)):
+            raise HTTPException(403, f"you may not fill in {entity}.{field}")
+        from .keycloak import keycloak_lookup
+        with keycloak_lookup() as kc:
+            r = kc.get(f"/{caller.tenant.realm}/users", params={"max": 500, "briefRepresentation": "true"})
+            r.raise_for_status()
+            users = [u for u in r.json() if u.get("enabled", True) and not u.get("username", "").startswith("service-account-")]
+        people = [{"id": u["id"],
+                   "name": " ".join(p for p in (u.get("firstName"), u.get("lastName")) if p) or u.get("username", "")}
+                  for u in users if u["id"] != caller.user_id]
+        return {"items": sorted(people, key=lambda p: p["name"].lower())}
+
     @router.post("/files", status_code=201)
-    async def upload(caller: Caller = CallerDep, file: UploadFile = File(...)) -> dict:
+    async def upload(caller: Caller = Me, file: UploadFile = File(...)) -> dict:
         if not any(perms.can(caller, "create", e) for e in spec.entities
                    if any(f.type == "file" for f in spec.entities[e].values())):
             raise HTTPException(403, "you may not upload files")
@@ -116,7 +148,7 @@ def build_screens_router(spec: Spec) -> APIRouter:
         return {"file": key, "bytes": len(data), "content_type": file.content_type}
 
     @router.get("/attachment/{rid}/file")
-    def download(rid: str, caller: Caller = CallerDep) -> Response:
+    def download(rid: str, caller: Caller = Me) -> Response:
         flt = perms.read_filter(caller, "attachment")
         try:
             rid_u = uuid.UUID(rid)
@@ -133,7 +165,7 @@ def build_screens_router(spec: Spec) -> APIRouter:
         return Response(obj["Body"].read(), media_type=obj.get("ContentType") or "application/octet-stream")
 
     @router.get("/reports/{name}")
-    def report(name: str, caller: Caller = CallerDep) -> dict:
+    def report(name: str, caller: Caller = Me) -> dict:
         allowed = {r for f in spec.forms.values() if f.get("kind") == "report" and f.get("role") in caller.roles
                    for r in f.get("reports") or []}
         if name not in allowed:
@@ -162,7 +194,7 @@ def build_screens_router(spec: Spec) -> APIRouter:
         return {"report": name, "items": out}
 
     @router.post("/import/{entity}")
-    async def import_file(entity: str, caller: Caller = CallerDep, file: UploadFile = File(...),
+    async def import_file(entity: str, caller: Caller = Me, file: UploadFile = File(...),
                           dry_run: bool = True) -> dict:
         if entity not in spec.entities:
             raise HTTPException(404, f"no entity '{entity}'")
@@ -180,7 +212,7 @@ def build_screens_router(spec: Spec) -> APIRouter:
         return report.as_dict()
 
     @router.get("/export/{entity}")
-    def export_file(entity: str, caller: Caller = CallerDep) -> PlainTextResponse:
+    def export_file(entity: str, caller: Caller = Me) -> PlainTextResponse:
         if entity not in spec.entities:
             raise HTTPException(404, f"no entity '{entity}'")
         flt = perms.read_filter(caller, entity)

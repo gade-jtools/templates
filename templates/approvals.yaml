@@ -17,6 +17,19 @@ entities:
     subject_label: { type: text }      # e.g. WO-123, shown in lists
     decision_note: { type: long_text }
 
+  # An approver away names someone to approve in their place for those dates.
+  stand_in:
+    approver: { type: ref, to: user, required: true, self: true }      # always whoever names the stand-in
+    stand_in: { type: ref, to: user, required: true, differs_from: approver }
+    starts: { type: date, required: true }
+    ends: { type: date, required: true, not_before: starts }
+    note: { type: text }
+
+# From `starts` to `ends` (both days included, in the tenant's time zone) the stand-in has the
+# approver role: its screens, its emails and its moves, work orders included. A stand-in cannot
+# name stand-ins of their own, and still cannot decide a request they raised.
+stand_ins: { entity: stand_in, role: approver, for: approver, by: stand_in, from: starts, until: ends }
+
 # Two levels: up to the tenant's approval_level1_limit an approver decides alone;
 # above it the approver sends it on and a manager decides. Nobody decides their own request.
 workflow:
@@ -47,7 +60,8 @@ rules:
 
 roles:
   requester: { create: [approval_request], read: [own_requests], move: [resubmit] }
-  approver: { read: [approval_request], move: [approve_request, send_up, return_request, reject_request] }
+  approver: { read: [approval_request, stand_in], create: [stand_in],
+              move: [approve_request, send_up, return_request, reject_request] }
   manager: { read: [all], move: [approve_level2, reject_level2] }
 
 forms:
@@ -83,3 +97,17 @@ forms:
     filter: { status: level_2 }
     columns: [number, title, amount, subject_label, requester]
     actions: [approve_level2, reject_level2]
+
+  name_stand_in:
+    title: Name a stand-in
+    role: approver
+    kind: create
+    entity: stand_in
+    fields: [stand_in, starts, ends, note]
+
+  stand_ins:
+    title: Stand-ins
+    role: approver
+    kind: list
+    entity: stand_in
+    columns: [approver, stand_in, starts, ends, note]

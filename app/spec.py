@@ -49,6 +49,20 @@ class Field:
     of: tuple[str, ...] = ()
     to: str | None = None
     prefix: str | None = None
+    self_: bool = False                # a user field always set to whoever writes the record
+    differs_from: str | None = None    # must not equal that field (no standing in for yourself)
+    not_before: str | None = None      # a date that may not be before that one
+
+
+@dataclass(frozen=True)
+class StandIns:
+    """Records of `entity` lend `role` from the person in `for_` to the person in `by`, from..until."""
+    entity: str
+    role: str
+    for_: str
+    by: str
+    start: str
+    until: str
 
 
 MOVE_KEYS = {"name", "from", "to", "who", "needs", "label", "not_by", "guard", "unless_open"}
@@ -86,6 +100,7 @@ class Spec:
     roles: dict[str, dict[str, list[str]]]
     events: list[str]
     forms: dict[str, dict] = field(default_factory=dict)
+    stand_ins: StandIns | None = None
     source: str = field(repr=False, default="")
 
     @property
@@ -156,6 +171,10 @@ def _combine(raws: list[dict], problems: list[str]) -> dict:
                 out[key][name] = value
         if raw.get("workflow"):
             out["workflows"].append(raw["workflow"])
+        if raw.get("stand_ins"):
+            if out.get("stand_ins"):
+                problems.append("stand_ins is defined in two templates")
+            out["stand_ins"] = raw["stand_ins"]
         out["rules"] += list(raw.get("rules") or [])
         out["events"] += list(raw.get("events") or [])
         for role, grants in (raw.get("roles") or {}).items():
@@ -202,7 +221,8 @@ def _build(raw: dict, problems: list[str]) -> Spec:
             if not isinstance(fdef, dict) or "type" not in fdef:
                 problems.append(f"field '{where}' needs a type")
                 continue
-            unknown = set(fdef) - {"type", "required", "unique", "computed", "default", "of", "to", "prefix"}
+            unknown = set(fdef) - {"type", "required", "unique", "computed", "default", "of", "to", "prefix",
+                                   "self", "differs_from", "not_before"}
             if unknown:
                 problems.append(f"field '{where}' has unknown keys: {', '.join(sorted(unknown))}")
             entities[ename][fname] = Field(
@@ -215,6 +235,9 @@ def _build(raw: dict, problems: list[str]) -> Spec:
                 of=tuple(fdef.get("of") or ()),
                 to=fdef.get("to"),
                 prefix=fdef.get("prefix"),
+                self_=bool(fdef.get("self", False)),
+                differs_from=fdef.get("differs_from"),
+                not_before=fdef.get("not_before"),
             )
 
     workflows: dict[str, Workflow] = {}
@@ -250,13 +273,25 @@ def _build(raw: dict, problems: list[str]) -> Spec:
         roles=dict(raw.get("roles") or {}),
         events=list(raw.get("events") or []),
         forms=dict(raw.get("forms") or {}),
+        stand_ins=_build_stand_ins(raw.get("stand_ins"), problems),
     )
+
+
+def _build_stand_ins(d, problems: list[str]) -> StandIns | None:
+    if not d:
+        return None
+    keys = {"entity", "role", "for", "by", "from", "until"}
+    if not isinstance(d, dict) or set(d) != keys:
+        problems.append(f"stand_ins takes exactly: {', '.join(sorted(keys))}")
+        return None
+    return StandIns(d["entity"], d["role"], d["for"], d["by"], d["from"], d["until"])
 
 
 # -- checking ---------------------------------------------------------------
 
 def _check(spec: Spec, problems: list[str]) -> None:
     _check_fields(spec, problems)
+    _check_stand_ins(spec, problems)
     _check_workflow(spec, problems)
     _check_roles(spec, problems)
     _check_rules(spec, problems)
@@ -283,6 +318,36 @@ def _check_fields(spec: Spec, problems: list[str]) -> None:
                 problems.append(f"auto field '{where}' needs a 'prefix'")
             if f.type != "ref" and f.to:
                 problems.append(f"field '{where}' has 'to' but is not a ref")
+            if f.self_ and not (f.type == "ref" and f.to == "user"):
+                problems.append(f"field '{where}': only a user field can be 'self'")
+            if f.differs_from is not None:
+                other = fields.get(f.differs_from)
+                if other is None or (other.type, other.to) != (f.type, f.to):
+                    problems.append(f"field '{where}': differs_from must name a field of the same kind")
+            if f.not_before is not None:
+                other = fields.get(f.not_before)
+                if f.type not in ("date", "datetime") or other is None or other.type != f.type:
+                    problems.append(f"field '{where}': not_before must name another {f.type} field")
+
+
+def _check_stand_ins(spec: Spec, problems: list[str]) -> None:
+    s = spec.stand_ins
+    if s is None:
+        return
+    fields = spec.entities.get(s.entity)
+    if fields is None:
+        problems.append(f"stand_ins: unknown entity '{s.entity}'")
+        return
+    if s.role not in spec.roles:
+        problems.append(f"stand_ins: unknown role '{s.role}'")
+    for key in (s.for_, s.by):
+        if key not in fields or (fields[key].type, fields[key].to) != ("ref", "user"):
+            problems.append(f"stand_ins: '{key}' must be a user field of {s.entity}")
+    for key in (s.start, s.until):
+        if key not in fields or fields[key].type != "date":
+            problems.append(f"stand_ins: '{key}' must be a date field of {s.entity}")
+    if s.for_ in fields and not fields[s.for_].self_:
+        problems.append(f"stand_ins: '{s.for_}' must be 'self', so nobody names a stand-in for someone else")
 
 
 def _check_workflow(spec: Spec, problems: list[str]) -> None:

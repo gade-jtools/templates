@@ -22,8 +22,11 @@ Phase 2, started: `templates/approvals.yaml`, loaded together with Work orders (
 - A work order whose parts and time go over `cost_limit` raises an approval request by itself.
   The job cannot be completed while that request is pending; the technician sees why.
   If it is rejected, the job goes on hold with the reason and dispatchers are told; resuming asks again.
-- The default `approval_level1_limit` (5,000.00) is a placeholder: set it with
+- `approval_level1_limit` is 5,000.00 (decided). Change it per tenant with
   `scripts.tenant_settings <tenant> --approval-limit <amount> --apply`.
+- Stand-ins: an approver names someone to stand in for a date range ("Name a stand-in").
+  On those days (tenant time zone) the stand-in has the approver role: screens, emails and moves,
+  work orders included. A stand-in cannot name stand-ins, and still cannot decide their own request.
 
 ## Run locally
 

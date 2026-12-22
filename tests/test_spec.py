@@ -25,7 +25,7 @@ def test_work_orders_spec_passes():
     s = spec.load_all([WORK_ORDERS_PATH, APPROVALS_PATH])
     assert s.template == "work_orders+approvals"
     assert set(s.entities) == {"site", "asset", "technician", "work_order", "part_used", "time_entry", "attachment",
-                               "approval_request"}
+                               "approval_request", "stand_in"}
     assert s.workflows["work_order"].initial == "requested"
     assert len(s.workflows["work_order"].moves) == 8
     assert s.workflows["approval_request"].initial == "submitted"

@@ -145,6 +145,11 @@ async function input(entity, name, value) {
   if (f.type === "long_text") return h("textarea", attrs, value || "");
   if (f.type === "choice") return h("select", attrs, f.required ? null : h("option", { value: "" }, ""),
     f.of.map(o => h("option", { value: o, selected: (value ?? f.default) === o }, human(o))));
+  if (f.type === "ref" && f.to === "user") {
+    const { items } = await api(`/_people/choices?entity=${encodeURIComponent(entity)}&field=${encodeURIComponent(name)}`);
+    return h("select", attrs, h("option", { value: "" }, f.required ? "Choose…" : "None"),
+      items.map(p => h("option", { value: p.id, selected: value === p.id }, p.name)));
+  }
   if (f.type === "ref" && f.to !== "user") {
     const opts = await labels(f.to);
     return h("select", attrs, h("option", { value: "" }, f.required ? "Choose…" : "None"),
@@ -401,7 +406,10 @@ async function start() {
     SPEC.user_id = (await api("/me")).user_id;
   } catch (e) { if (e.message !== "signing in") $main.replaceChildren(h("p", { class: "error" }, e.message)); return; }
   document.getElementById("nav").replaceChildren(...Object.entries(SPEC.forms).map(([n, f]) => h("a", { href: `#/${n}`, "data-name": n }, f.title || human(n))));
-  document.getElementById("who").replaceChildren(`${SPEC.username} · ${SPEC.tenant}`, h("button", { type: "button", onclick: logout }, "Sign out"));
+  const covering = (SPEC.standing_in_for || []).map(s => `standing in for ${s.name} until ${new Date(s.until + "T00:00").toLocaleDateString()}`);
+  document.getElementById("who").replaceChildren(`${SPEC.username} · ${SPEC.tenant}`,
+    covering.length ? h("span", { class: "quiet" }, ` · ${covering.join("; ")}`) : null,
+    h("button", { type: "button", onclick: logout }, "Sign out"));
   window.addEventListener("hashchange", render);
   render();
 }
